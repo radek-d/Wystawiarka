@@ -1,0 +1,231 @@
+# Wystawiarka: plan projektu do akceptacji
+
+Wersja 1.1, 9 grudnia 2026 (folder roboczy na komputerze Tomka). Podstawa: `CLAUDE.md`, `message.txt`, `kalkulator 3(Arkusz2).csv`, `Załącznik nr 4 od 2026-10-30.pdf`, `opiswzor.png` i zdjęcie przykładowe. Ten dokument jest planem. Do czasu jego akceptacji nie powstaje kod ani repozytorium.
+
+---
+
+## 0. Stan wejściowy
+
+| Element | Stan | Wpływ |
+| --- | --- | --- |
+| Folder roboczy | Tomek wskazał `C:\Users\tomas\Documents\Wystawiarka` na swoim komputerze (Monster). Kod powstaje tam, zamiast w nowym repozytorium w chmurze. Zawartość folderu sprawdzę po podłączeniu go do wątku. | E0 inicjuje projekt w tym folderze (git lokalnie). Budowanie, testy i `supabase start` uruchamiam na komputerze Tomka przez Remote Control. |
+| Źródła wtyczki `GaleriaAmazon-Chrome-2.8.3` | Są w folderze Tomka (manifest w wersji 2.8.4). Import danych działa w przeglądarce: worker otwiera kartę Amazon w tle, a `gallery.js` odczytuje tytuł, opis, parametry, ASIN i do 40 zdjęć. Most `mikiseller-bridge.js` przyjmuje żądania tylko z `http://127.0.0.1`, a edytor wysyła zdjęcia do panelu przez `postMessage`. Wtyczka nie odczytuje ceny. | Wtyczka może być importerem w pierwszym przepływie (E2) po dodaniu domeny panelu, uwierzytelnienia `extension_intake` i odczytu ceny z walutą. Harmonogram cen (E6) nadal potrzebuje źródła serwerowego (P5). |
+| `81JfAS7hG4L._AC_SL1500_.png` | Ma rozszerzenie .png, ale to plik AVIF. | Import musi rozpoznawać format po zawartości i konwertować pliki do JPEG lub PNG przed wysyłką do Allegro (test T-IMG-03). |
+| `kalkulator 3(Arkusz2).csv` | Formuła jest odtworzona i zgadza się z 3 przypadkami. Są w niej wątpliwości (pytania P1 i P2). | Silnik kalkulatora powstaje w E0 z parametrem wariantu formuły. |
+| Załącznik nr 4 | Ma 211 stron. Prowizje są w art. 8 (stawki według nazw grup kategorii, minimum 0,49 zł brutto, zaokrąglenie w górę do 0,01 zł, podstawą jest cena razem z dostawą). Opłaty Smart dla sprzedawcy są w art. 15 i wynoszą od 1,59 do 9,99 zł brutto za paczkę. | Pytania P3 i P4. |
+| `opiswzor.png` | Pod tytułem są 4 wiersze ze zdjęciem po lewej i tekstem po prawej: korzyści 1–2, korzyści 3–4, specyfikacja, FAQ. | Podgląd w `SectionEditor` i mapowanie na sekcje opisu Allegro (`description.sections[].items`: IMAGE i TEXT). |
+| Allegro API | Istnieje `POST /pricing/offer-fee-preview`, który zwraca prowizję dla oferty ([zmiany w API](https://developer.allegro.pl/news/serwisy-zagraniczne-dodalismy-nowe-pole-w-post-pricing-offer-fee-preview-eK65bq6b8Ia)). Do rozliczeń służy [historia operacji billingowych](https://developer.allegro.pl/charges). | Proponuję API jako główne źródło prowizji, a tabelę z PDF jako kontrolę i rozwiązanie awaryjne (P4). |
+
+---
+
+## 1. Architektura w skrócie
+
+- **Next.js App Router** (TypeScript, Tailwind, shadcn/ui, TanStack Table, Recharts) na **Vercel** z Node.js i Fluid Compute. Dokładną wersję Next.js ustalę przy E0 i sprawdzę w dokumentacji dołączonej do pakietu.
+- **Supabase** (Postgres, Auth z zaproszeniami, prywatny Storage, Realtime). Migracje SQL będą w `supabase/migrations`. Lokalnie korzystam z `supabase start`, a w testach z osobnym projektem. Projekt Supabase można podpiąć do Vercel przez Marketplace, wtedy zmienne środowiskowe synchronizują się same.
+- **Moduły serwerowe** w `src/lib`, każdy bez zależności od interfejsu:
+  - `pricingCalculator.ts`: czysta funkcja z kalkulatorem, progami, szukaniem ceny z końcówką ,99 i wersją taryfy;
+  - `allegroClient.ts`: OAuth dla dwóch aplikacji, odświeżanie tokenów, ponowienia, limity, klucz idempotencji;
+  - `aiOfferGenerator.ts`: Claude przez `@anthropic-ai/sdk` ze structured outputs i walidacją zod, cache po hashu wejścia, zapis tokenów;
+  - `approvals.ts`: **jedna reguła akceptacji** dla UI, wsadów, alertów i zadań w tle (propozycja, decyzja, ponowna walidacja, operacja Allegro, potwierdzenie);
+  - `amazonSource.ts`: adapter źródła danych Amazon (P5).
+- **Zadania w tle**: Vercel Schedules (`0 1,7,13,19 * * *`, strefa `Europe/Warsaw`) wywołują trasy `/api/cron/*` chronione `CRON_SECRET`. Partie są przetwarzane w porcjach z zapisem stanu każdej pozycji, więc ponowione uruchomienie tylko dokańcza pracę. Vercel Schedules jest w becie. Rezerwowo można użyć Cron Jobs w UTC ze sprawdzaniem godziny warszawskiej w kodzie.
+- **Bezpieczeństwo**: tokeny OAuth są szyfrowane (Supabase Vault lub pgsodium) i czytane tylko przez serwer z rolą service. RLS działa na każdej tabeli, a logi nie zawierają sekretów ani danych klientów.
+
+---
+
+## 2. Schemat Supabase (projekt)
+
+Każda tabela związana z kontem sprzedawcy ma `allegro_account_id`. Polityki RLS korzystają z funkcji `has_account_perm(account_id, perm)` (security definer). Tylko zadania serwerowe używają klucza service role.
+
+| Obszar | Tabele | Najważniejsze pola i ograniczenia |
+| --- | --- | --- |
+| Użytkownicy i dostęp | `profiles`, `team_memberships` (rola: manager, admin, employee), `account_access` (user, konto, zakres uprawnień) | 5 kont przez zaproszenia. Rola i dostęp do konta to osobne rekordy. |
+| Konta Allegro | `allegro_accounts` (Tomify, Movimento, numer aplikacji 1 lub 2), `allegro_connections` (zaszyfrowane tokeny, stan, wygaśnięcie), `oauth_states` | Stan OAuth wiąże konto z aplikacją i jest sprawdzany przy powrocie. |
+| Ustawienia | `seller_defaults` (ID i nazwa: cennik, czas wysyłki, zwroty, GPSR), `category_templates` (konto i kategoria, unikalne), `pricing_settings`, `margin_thresholds`, `monthly_goals` | Kolejność wypełniania: wartość wpisana ręcznie, potem szablon, potem domyślne konta. |
+| Produkty | `products` (zweryfikowany wariant: model, wariant, sztuki w opakowaniu), `product_versions`, `amazon_sources` (rynek, ASIN, znormalizowany URL, rola: główne, zapasowe lub zakończone; unikalność rynku i ASIN), `amazon_source_history` | Jedna wspólna karta dla obu kont. |
+| Obserwacje Amazon | `price_observations` (źródło, zaplanowany termin, cena, waluta, kurs, dostępność, wynik próby; unikalność źródła i terminu) | Błąd pobrania jest rozróżniony od braku dostępności. |
+| Prowizje | `commission_tariffs` (wersja, data obowiązywania), `commission_rules` (grupa, przedziały, stawki, kwoty stałe, limit, minimum), `category_commission_map` | Bez potwierdzonej reguły kalkulator zwraca „brak wyceny”. |
+| Kalkulacje | `calculations` (wejście, wynik, wariant formuły, wersja taryfy, odniesienie do oferty, szkicu lub zamówienia) | Wynik jest niezmienny, a nowa kalkulacja tworzy nowy wiersz. |
+| Szkice i wsady | `drafts` (konto ustalone przy utworzeniu, status, przyczyny braków), `draft_versions`, `draft_images` (oryginał i wersja po edycji, kolejność, zdjęcie główne, źródło: Amazon lub dysk), `image_reviews` (wersja zestawu zdjęć, kto, kiedy), `batches`, `batch_items` (stały `draft_id`), `extension_intakes` | Każda zmiana zestawu zdjęć tworzy nową wersję i unieważnia przegląd. |
+| Oferty | `offers` (unikalność konta i numeru oferty, cena, status Allegro, kategoria, archiwum), `offer_history`, `offer_pairs` (potwierdzona para Tomify i Movimento dla wariantu), `archive_entries` | Synchronizacja rozpoznaje też wpisy w archiwum. |
+| Akceptacje i operacje | `change_proposals` (typ, zakres, wartości stare i nowe, hash podstawy kalkulacji, wersja), `approvals` (kto, kiedy, zakres), `allegro_operations` (klucz idempotencji, stan: oczekuje, wysłano, potwierdzono, błąd, niepewne; odpowiedź) | Zmiana podstawy kalkulacji wymaga nowej akceptacji. Ponowienie zachowuje identyfikator. |
+| Powiadomienia | `notifications` (grupa zdarzenia, konto, oferta, obserwacja, stan sprawy), `notification_reads` (osobno dla użytkownika), `attention_items` (widok) | Realtime z filtrem po koncie i RLS. |
+| Zamówienia | `orders`, `order_items` (kalkulacja z chwili sprzedaży, użyte źródło), `order_costs` (faktyczny zakup, prowizja, historia), `order_settlements` | Status: oczekuje lub rozliczone, wyjątek dla dostawy. |
+| Synchronizacja | `sync_state` (ostatnie zdarzenie dla konta), `job_runs`, `job_run_items` | Ponowienie obejmuje tylko nieudane pozycje. |
+| AI | `ai_jobs` (zadanie, model, hash wejścia, tokeny, wynik, błąd) | Cache dla identycznych wejść. |
+| Nisze | `research_snapshots`, `research_items`, `saved_products` (RLS tylko dla właściciela; unikalność użytkownika, rynku i ASIN lub URL) | |
+| Wskaźniki i diagnostyka | `work_events` (import, przegląd z wynikiem, zwrot z powodem, publikacja), `diagnostic_events` (moduł, kod, pierwsze i ostatnie wystąpienie, liczba) | |
+| Storage | bucket `product-images` (prywatny, ścieżki według konta i szkicu) | Polityki Storage zgodne z dostępem do konta. |
+
+---
+
+## 3. Etapy i zależności
+
+```text
+E0 Fundament ─┬─> E1 Podstawa (auth, role, konta, przełącznik, rejestr)
+              │        │
+              │        ├─> E2 Kreator lokalny (import, zdjęcia, Claude, kalkulator, szkic)
+              │        │        │
+              │        └────────┴─> E3 Allegro: OAuth, kategorie, parametry, akceptacja, utworzenie oferty
+              │                         ══ PIERWSZY PRZEPŁYW: link Amazon → zaakceptowany szkic Allegro ══
+              │                         │
+              │            ┌────────────┼──────────────┬─────────────────┐
+              │            v            v              v                 v
+              │   E4 Wtyczka, wsady,  E5 Import i sync, E6 Odczyty Amazon,  E8 Nisze i
+              │      szablony,          historia, karta    alerty, repricer,   zapisane produkty
+              │      kolejka uwagi      produktu, archiwum akceptacja cen      (zależy też od E6
+              │                                  │          i para kont         dla kalkulacji)
+              │                                  └────┬─────┘
+              │                                       v
+              │                         E7 Zamówienia, rozliczenia, dashboard KPI, sprawność pracy
+              └───────────────────────────────────────> E9 Diagnostyka (logowanie od E0, widok po E6)
+                                                         E10 Odbiór i wdrożenie produkcyjne
+```
+
+| Etap | Zakres | Zależy od | Kryterium zakończenia |
+| --- | --- | --- | --- |
+| E0 Fundament | Repo, Next.js, Supabase lokalnie i w chmurze, Vercel (preview), `.env.example`, CI (lint, typy, Vitest, Playwright), szkielet logowania błędów. **Silnik kalkulatora z testami.** | Odpowiedzi P1 i P2 (do tego czasu oba warianty formuły za flagą) | Testy kalkulatora przechodzą, preview działa. |
+| E1 Podstawa | Zaproszenia 5 kont, role, `account_access`, RLS, layout i nawigacja, przełącznik kont ze stanem ładowania, rejestr ofert (dane przykładowe). | E0 | Macierz uprawnień przechodzi testy RLS i API. |
+| E2 Kreator lokalny | `/lister`: import po linku (adapter z P5) lub ręczne wklejenie, `ImageWorkbench` (kolejność, zdjęcie główne, kadrowanie, obrót, upload, konwersja AVIF), generowanie z Claude i tryb ręczny z parserem 5 bloków, `LiveMarginPanel`, zapis szkicu `PENDING_APPROVAL`, przegląd zdjęć, wykrywanie duplikatów. | E1 | Szkic zapisany z kalkulacją, przeglądem zdjęć i kompletem treści. |
+| E3 Allegro | OAuth dla 2 aplikacji, odczyt ustawień domyślnych, `CategoryPicker` (sugestie z Allegro i Claude, drzewo, numer), `DynamicParameters` (wymagania kategorii, katalog produktów, sugestie z cytatem źródła), prowizja, akceptacja, utworzenie oferty w Allegro przez `approvals.ts`, potwierdzenie i zapis numeru z linkiem Amazon. | E2, aplikacje Allegro (P8) | **Pełny przepływ E2E na sandboxie dla obu kont.** |
+| E4 Wsady i wtyczka | Lista linków lub produktów z listy, postęp każdego wiersza, ponowienia, szablony dla konta i kategorii, kolejka „Wymaga Twojej uwagi”, grupowa akceptacja i publikacja, kopia na drugie konto, wtyczka w `extension/` i `/api/extension/intake`. | E3, źródła wtyczki (P7) | Częściowo nieudany wsad i grupowa publikacja przez pracownicę. |
+| E5 Asortyment | Pełny import ofert (stronicowanie, aktywne i zakończone), sync przez `offer-events`, historia, przypisywanie linków Amazon, karta produktu i pary ofert, archiwum z przywracaniem. | E3 | Archiwizacja, sync i przywrócenie bez duplikatu. |
+| E6 Ceny i alerty | Harmonogram 4 razy na dobę, obserwacje, przeliczenie marży w tym samym przebiegu, alerty z grupowaniem i sortowaniem, zagrożony zysk i przewidywana strata, repricer, akceptacja ceny (pojedyncza i para kont), częściowe powodzenie, przywracanie ceny z historii, zmiana źródła i wstrzymanie oferty, Realtime w dzwonku. | E5, źródło Amazon (P5) | Wymuszony wzrost kosztu daje natychmiastowy alert, a cena Allegro zmienia się dopiero po akceptacji. |
+| E7 Zamówienia i dashboard | Import zamówień, kalkulacja z chwili sprzedaży, koszty faktyczne, rozliczenie (billing), KPI, cele, marża planowana i rozliczona, sprawność pracy z przejściem do szczegółów. | E5, E6 | Zgodność z 3 przypadkami CSV i zmiana wyniku po wpisaniu faktury. |
+| E8 Nisze | Wyszukiwanie po frazie lub kategorii, import plików z danymi rynkowymi, dane sprzedaży własnych kont, ranking z uzasadnieniem, podsumowanie z Claude, prywatna lista, „Utwórz szkic”. | E3 (kalkulator i konta), E6 (odczyt Amazon) | Liczby w podsumowaniu zgadzają się ze źródłem, listy są izolowane między użytkownikami. |
+| E9 Diagnostyka | Statusy usług, historia uruchomień, grupowanie błędów, ponowienia wybranych pozycji, uzgadnianie niepewnych operacji, oczyszczony raport. | E6 (pełny zakres) | Scenariusze awarii z sekcji 10.8 CLAUDE.md. |
+| E10 Odbiór | Przegląd ścieżek każdej roli w przeglądarce (desktop i telefon), przegląd bezpieczeństwa, produkcyjne środowisko Vercel i Supabase, porównanie z listą wymagań. | wszystkie | Raport odbioru z wynikami testów. |
+
+**Pierwszy działający przepływ (punkt kontrolny po E3):** pracownica wybiera konto, wkleja link Amazon i dostaje uzupełnione dane i zdjęcia (albo wkleja je ręcznie). Potem układa zdjęcia i dodaje co najmniej jedno ręcznie, generuje treść, zatwierdza kategorię i parametry, widzi cenę ,99 i marżę, zapisuje szkic (`PENDING_APPROVAL`) i potwierdza przegląd zdjęć. Następnie uprawniona osoba akceptuje szkic, backend ponownie sprawdza uprawnienia i dane oraz tworzy ofertę w Allegro. Numer oferty trafia do bazy razem z kontem i linkiem Amazon. Szkic jest widoczny w `/drafts` i `/offers`.
+
+---
+
+## 4. Tabela wymagań
+
+Oznaczenia uprawnień: **P** to pracownica, **S** szefostwo (Tomek, Mikołaj), **A** administrator (Radek). S i A mają ten sam pełny zakres.
+
+| ID | Wymaganie | Etap | Ekran / zadanie | Źródło danych | Uprawnienie | Akceptacja | Test odbioru |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| R01 | 5 imiennych kont przez zaproszenia i role | E1 | Supabase Auth, `/settings` (role) | Supabase Auth | Zarządza S, A | Zmiana ról potwierdzana przez S lub A | Każdy z 5 użytkowników loguje się i widzi tylko dozwolone menu. P dostaje 403 przy zmianie ról. |
+| R02 | Równy pełny zakres S i A | E1 | Wszystkie widoki | `team_memberships` | S, A | – | Macierz testów API i RLS daje identyczne wyniki dla S i A. |
+| R03 | Ograniczenia P: brak usuwania, zbiorczej zmiany cen, ról | E1 | Backend i RLS | `account_access` | P | – | Bezpośrednie wywołania API przez P zwracają 403. RLS blokuje zapis z klienta. |
+| R04 | Przełącznik Tomify / Movimento w górnym pasku | E1 | Layout | `allegro_accounts` | Wg dostępu | – | Po przełączeniu nie widać danych poprzedniego konta (test na opóźnionym zapytaniu). |
+| R05 | Szkic i publikacja przypisane do konta z chwili utworzenia | E2 | `/lister`, `/drafts` | `drafts.allegro_account_id` | P, S, A | – | Szkic zapisany na Tomify w karcie 1 i przełączenie na Movimento w karcie 2 kończy się publikacją na Tomify. |
+| R06 | Rozdzielenie danych według konta w zapytaniach, Realtime i zadaniach | E1+ | Wszystkie | RLS | Wg dostępu | – | Użytkownik bez dostępu do konta nie odbiera jego zdarzeń Realtime ani wierszy. |
+| R07 | Rejestr ofert z wyszukiwaniem, filtrami i linkami Allegro i Amazon | E1/E5 | `/offers` | `offers` | Wszyscy (wg konta) | – | Filtry działają, a linki otwierają właściwą ofertę i kartę produktu. |
+| R08 | Import z linku Amazon: tytuł, opis, parametry, cena z walutą, ASIN, zdjęcia, rynek, czas odczytu | E2 | `/lister` | Adapter Amazon (P5) | P, S, A | – | Link testowy uzupełnia pola. Błąd importu proponuje wtyczkę lub ręczne wklejenie. |
+| R09 | Ręczne wklejenie danych produktu | E2 | `/lister` | Użytkownik | P, S, A | – | Szkic powstaje bez linku i bez klucza API. |
+| R10 | Edytor zdjęć: kolejność, zdjęcie główne, kadrowanie, obrót, tło, upload z dysku | E2 | `ImageWorkbench` | Storage | P, S, A | – | Operacje zapisują oryginał i wersję po edycji. Plik AVIF jest konwertowany. |
+| R11 | Funkcje wtyczki: maska, rozjaśnianie, przywracanie, cofanie i ponawianie | E4 | `extension/` | Źródła wtyczki | P, S, A | – | Regresja funkcji wtyczki 2.8.3 na karcie Amazon. |
+| R12 | Intake z wtyczki przez uwierzytelniony endpoint | E4 | `/api/extension/intake` | `extension_intakes` | P, S, A | – | Brak tokena daje 401. Import jest powiązany z użytkownikiem i kontem. |
+| R13 | Ręczne dodanie co najmniej jednego zdjęcia i potwierdzony przegląd, unieważniany po zmianie | E2 | `/lister`, `/drafts` | `image_reviews` | P, S, A | Przegląd zdjęć | Zmiana kolejności po przeglądzie wymaga ponownego potwierdzenia. Publikacja bez przeglądu zwraca 409. |
+| R14 | Generowanie treści z Claude według `message.txt` | E2 | `/api/ai/generate-offer` | Claude API | P, S, A | – | Schemat: tytuł do 75 znaków wielkimi literami, 4 sekcje z 1 emoji i co najmniej 3 zdaniami, FAQ do 3 pozycji, bez marki. Za mało danych wyświetla prośbę o uzupełnienie. |
+| R15 | Tryb ręczny: kopiuj prompt i wklej 5 bloków `writing` | E2 | `/lister` | Użytkownik | P, S, A | – | Parser odrzuca 4 bloki i tytuł 76 znaków, a poprawne bloki pokazuje w podglądzie. |
+| R16 | Błąd lub brak konfiguracji Claude nie traci pracy | E2 | `/lister` | – | – | – | Brak klucza lub błąd 429 pokazuje komunikat przy przycisku, formularz zostaje bez zmian. |
+| R17 | Modele konfigurowalne, cache i zapis tokenów | E2 | `ai_jobs` | Env | – | – | Identyczne wejście nie generuje drugiego wywołania. Tokeny są zapisane według zadania i modelu. |
+| R18 | Podgląd jak w `opiswzor.png` i opis w formacie sekcji Allegro | E2/E3 | `SectionEditor` | Szkic | P, S, A | – | 4 wiersze z przypisanymi zdjęciami. JSON opisu przechodzi walidację Allegro (sandbox). |
+| R19 | Wykrywanie duplikatu po URL lub rynku i ASIN | E2 | `/lister` | `amazon_sources` | P, S, A | – | Drugi import tego samego ASIN pokazuje powiązane oferty. |
+| R20 | Sugestie kategorii z Allegro i Claude oraz wybór ręczny | E3 | `CategoryPicker` | Allegro, Claude | P, S, A | Zatwierdzenie kategorii | Sugestie mają nazwę, ścieżkę i ID z Allegro. Wybór działa przez numer i drzewo. |
+| R21 | Dynamiczny formularz parametrów i wymagania katalogu | E3 | `DynamicParameters` | Allegro | P, S, A | – | Pola słownikowe, zakresy i obowiązkowość są zgodne z definicją kategorii testowej. |
+| R22 | Sugestie parametrów z cytatem źródła i walidacją | E3 | `/api/ai/suggest-parameters` | Claude | P, S, A | – | Niedozwolona wartość zostaje odrzucona. Pola wpisane ręcznie nie są nadpisywane. |
+| R23 | Dane domyślne sprzedawcy dla każdego konta | E3 | `/settings/defaults` | Allegro | S, A (edycja) | Zmiana wspólnych ustawień | Wartości (Dostawa Smart, 24 h, zwroty, GPSR) zapisane jako ID. Brak listy pokazuje przyczynę i przycisk ponowienia. |
+| R24 | Szablony dla konta i kategorii | E4 | `/settings/defaults` | `category_templates` | S, A | Tak | Szablon ma pierwszeństwo przed domyślnymi. Wartości ręczne zostają po zmianie kategorii. |
+| R25 | Walidacja szkicu, kolejka `PENDING_APPROVAL` | E2/E3 | `/drafts` | `drafts` | P, S, A | – | Szkic z brakami pokazuje, czego brakuje przy każdym polu. |
+| R26 | Utworzenie i publikacja oferty tylko po akceptacji, zapis numeru, konta i linku Amazon | E3 | `/api/allegro/publish` | Allegro | P, S, A | **Tak** | Bez akceptacji 403. Po akceptacji oferta powstaje w sandboxie, a numer jest zapisany. |
+| R27 | Operacja asynchroniczna potwierdzona przed oznaczeniem jako aktywna, ponowienie bez duplikatu | E3 | `allegro_operations` | Allegro | – | – | Przerwane żądanie (symulowany timeout) i ponowienie dają jedną ofertę w Allegro. |
+| R28 | Wsady: lista linków lub produktów, postęp, ponowienia | E4 | `/drafts` | `batches` | P, S, A | – | Wsad 5 linków z 2 błędnymi: ponowienie obejmuje tylko 2 wiersze, `draft_id` się nie zmienia. |
+| R29 | Grupowa akceptacja i publikacja przez P | E4 | `/drafts` | – | P, S, A | Tak (lista, liczba, konto) | Szkic bez przeglądu zdjęć zostaje wyłączony z partii. |
+| R30 | Kopia oferty na drugie konto | E4 | `/offers` | Oferta źródłowa | Prawo tworzenia na koncie docelowym | Osobna publikacja | Kopia przelicza prowizję, ładuje ustawienia drugiego konta i wymaga nowego przeglądu zdjęć. |
+| R31 | Kolejka „Wymaga Twojej uwagi” | E4/E6 | `/` | Widok `attention_items` | Wg konta | – | Każdy typ sprawy otwiera właściwy szkic, pole lub propozycję. |
+| R32 | Kalkulator według CSV (jeden silnik dla wycen i rozliczeń) | E0 | `pricingCalculator.ts` | CSV | – | – | 3 przypadki CSV dają zgodność 30 wartości (do 0,01 zł). |
+| R33 | Prowizja według kategorii i taryfy, brak wyceny przy braku reguły | E3 | `LiveMarginPanel` | Fee preview lub `commission_rules` (P4) | – | – | Kategoria bez reguły pokazuje „Brak wyceny”. Minimum 0,49 zł i zaokrąglenie w górę są sprawdzone. |
+| R34 | Progi marży 20%, 15%, 10% i najniższa cena ,99 | E0 | Kalkulator | `margin_thresholds` | Edycja S, A | Zmiana reguł | Ceny graniczne 499,99, 500,99, 999,99, 1000,99 oraz przypadek 99,99 → 100,99. |
+| R35 | Kurier 0 zł (wariant „Bez kuriera”) | E0 | Kalkulator | Ustawienie | – | – | Szczegóły kalkulacji pokazują 0 zł (zależy od P3). |
+| R36 | Waluta: kwota źródłowa, kurs, czas kursu | E2 | Kalkulator | Kurs (P6) | – | – | Zakup w EUR zapisuje kwotę, kurs i datę. |
+| R37 | Odczyt cen Amazon 4 razy na dobę w czasie polskim | E6 | `/api/cron/refresh-amazon-prices` | Adapter Amazon | System | – | Test z zegarem 28.03.2027 i 31.10.2027: 4 uruchomienia o 01, 07, 13 i 19 czasu lokalnego. |
+| R38 | Jedna obserwacja na źródło i termin, wznawianie partii | E6 | `job_run_items` | – | System | – | Podwójne wywołanie daje jedną obserwację. Przerwana partia dokańcza brakujące pozycje. |
+| R39 | Błąd odczytu odróżniony od braku dostępności, wiek ceny | E6 | `/diagnostics`, alert | `price_observations` | – | – | Błąd sieci nie wywołuje alertu o niedostępności. |
+| R40 | Alert niskiej marży od razu z ceną ,99 | E6 | `/notifications`, dzwonek | Obserwacja i kalkulator | Wg konta | – | Wzrost kosztu tworzy alert w tym samym przebiegu, dzwonek aktualizuje się przez Realtime. |
+| R41 | Zagrożony zysk i przewidywana strata | E6 | `/`, alerty | Kalkulator | – | – | Wartości liczone dla zadanych danych. Brak danych wejściowych pokazuje „Brak danych”. |
+| R42 | Grupowanie, sortowania i filtry alertów | E6 | `/notifications` | `notifications` | Filtr obu kont tylko dla osób z dostępem do obu | – | 5 sortowań zgodnie ze specyfikacją, pozycje bez wyceny na końcu. |
+| R43 | Stan odczytu osobno dla użytkownika, stan decyzji osobno | E6 | `/notifications` | `notification_reads` | – | – | Odczyt przez użytkownika 1 nie zmienia stanu u użytkownika 2. Otwarcie alertu nie zmienia ceny. |
+| R44 | Akceptacja zmiany ceny z alertu i ponowna walidacja | E6 | Alert, `/api/changes/[id]/approve` | `approvals.ts` | P (1 oferta lub para), S, A | **Tak** | Zmiana kosztu między propozycją a akceptacją wymaga nowej akceptacji. Bez uprawnień 403. |
+| R45 | Checkbox „Zmień też cenę na drugim koncie” | E6 | Alert, edytor ceny | `offer_pairs` | Dostęp do obu kont | Jedna akceptacja dla 2 pozycji | Domyślnie odznaczony. Częściowe powodzenie pokazuje oba wyniki i pozwala ponowić drugi. |
+| R46 | Zbiorcza zmiana cen wielu produktów | E6 | `/offers` | – | S, A | **Tak** | P dostaje 403. |
+| R47 | Zmiana źródła Amazon i wstrzymanie oferty z alertu | E6 | Alert | `amazon_sources` | S, A | **Tak** | Podgląd pokazuje źródła zapasowe z marżą. P nie może tego zatwierdzić. |
+| R48 | Oferty bez linku Amazon pomijane w odczytach | E5/E6 | `/offers` | `offers` | – | – | Stara oferta nie generuje alertu. Po dopisaniu linku trafia do odczytów. |
+| R49 | Repricer według konta z obserwacji | E6 | `/api/cron/reprice` | Obserwacje | System | Akceptacja przed zapisem | Przeterminowany odczyt daje „brak podstawy do zmiany”. Cena Allegro bez zmian do akceptacji. |
+| R50 | Przywracanie ceny z historii | E6 | Historia oferty | `offer_history` | P, S, A | **Tak** | Propozycja przeliczona przy aktualnym koszcie, ostrzeżenie o progu. |
+| R51 | Kilka źródeł Amazon, następca karty | E6 | `/products/[id]` | `amazon_sources` | Zatwierdza S, A | **Tak** | Zamknięta karta i nowy link: po akceptacji nowe źródło główne, stare zostaje w historii. |
+| R52 | Pełny import Allegro i sync przez `offer-events` | E5 | `/api/allegro/import`, `sync-events` | Allegro | System, S, A | – | Stronicowanie, brak duplikatów, wznowienie od zapisanego zdarzenia, pełny import przy utracie kursora. |
+| R53 | Karta produktu wspólna dla obu kont | E5 | `/products/[id]` | `products`, `offers` | Wg konta | Zmiany w aktywnych ofertach | Zmiana zdjęcia pokazuje zakres ofert do wyboru i trafia do akceptacji. |
+| R54 | Archiwum i przywracanie | E5 | `/offers/archive` | `archive_entries` | S, A | **Tak** | Archiwizacja, sync i przywrócenie bez duplikatu, z historią. Monitoring aktywnej oferty trwa. |
+| R55 | Zamówienia i marża rzeczywista | E7 | `/orders` | Allegro orders, billing | Wg konta | – | Zgodność z CSV. Wpisanie faktury zmienia wynik i zapisuje historię. Brak kosztu daje status „oczekuje”. |
+| R56 | Dashboard KPI, cele, marża planowana i rozliczona | E7 | `/` | Zamówienia | Wg konta | Cele: S, A | Liczby na dashboardzie zgodne z danymi testowymi, w tym licznik nierozliczonych. |
+| R57 | Sprawność pracy (mediana czasu, przyczyny poprawek, gotowe po pierwszym przeglądzie) | E7 | `/` (S, A) | `work_events` | S, A | – | Wskaźniki zgodne z ręcznie policzonym zestawem zdarzeń, przejście do szczegółów działa. |
+| R58 | Wyszukiwarka nisz z rankingiem i źródłami | E8 | `/research` | Własna sprzedaż, import plików | Wszyscy | – | Ranking wyjaśnia sygnały. Pomiar, szacunek i brak danych są odróżnione. |
+| R59 | Podsumowanie nisz z Claude | E8 | `/api/ai/summarize-research` | Claude | Wszyscy | – | Każda liczba w podsumowaniu istnieje w danych wejściowych (test automatyczny). |
+| R60 | Prywatna lista produktów i „Utwórz szkic” | E8 | `/research/saved` | `saved_products` | Właściciel | – | Użytkownik 2 nie widzi listy użytkownika 1 (RLS). Szkic powstaje na wybranym koncie. |
+| R61 | Diagnostyka: statusy, błędy, ponowienia, raport bez sekretów | E9 | `/diagnostics` | `diagnostic_events`, `job_runs` | S, A | Ponowienie zatwierdzonej operacji zachowuje zakres | Scenariusze: awaria jednego konta, wyczerpany limit Claude, niedostępny Storage, utracona odpowiedź publikacji. |
+| R62 | Sekrety i tokeny chronione | E0/E3 | Env, Vault | – | – | – | Skan repo i logów nie znajduje sekretów. Tokeny są zaszyfrowane w bazie. |
+| R63 | Widoki mobilne i czytelne statusy | E1–E10 | Wszystkie | – | – | – | Playwright z widokiem 390 px dla alertu, akceptacji i kreatora. Przegląd dostępności. |
+
+---
+
+## 5. Strategia testów
+
+| Poziom | Narzędzie | Zakres |
+| --- | --- | --- |
+| Jednostkowe | Vitest | Kalkulator (3 przypadki CSV, progi, ,99, minimum prowizji, zaokrąglenia, sprzedaż za 0 zł), parser 5 bloków, walidatory treści AI, normalizacja URL Amazon, sortowania alertów, zagrożony zysk. |
+| Baza i RLS | Supabase lokalnie, testy SQL (pgTAP) i Vitest na 5 użytkownikach testowych | Macierz rola × konto × operacja, izolacja `saved_products`, Realtime z filtrem konta. |
+| Integracje | MSW (mock Allegro, Amazon, Claude) oraz sandbox Allegro | Błędy 401, 429 i 5xx, odświeżanie tokenu, timeout z ponowieniem, idempotencja, częściowe powodzenie pary kont. |
+| Zadania w tle | Vitest ze sztucznym zegarem | Godziny 01, 07, 13 i 19 w `Europe/Warsaw` przy zmianach czasu, wznowienie partii, jedna obserwacja na termin. |
+| E2E | Playwright (wbudowany Chromium), desktop i 390 px | Ścieżki P, S i A: pierwszy przepływ, wsad, alert i akceptacja, archiwum. Uruchamiane na preview Vercel. |
+| Ręczny odbiór | Przeglądarka | Przejście każdej roli przed E10, porównanie z tabelą R01–R63. |
+
+---
+
+## 6. Skille, których użyję
+
+| Skill / narzędzie | Do czego |
+| --- | --- |
+| `anthropic-skills:pdf` | Wyciągnięcie tabel prowizji z art. 8 i opłat Smart z art. 15 do `commission_rules` z ręczną kontrolą. |
+| `anthropic-skills:xlsx` | Kontrola formuł kalkulatora i wygenerowanie przypadków testowych z arkusza. |
+| `claude-api` | Aktualne ID modeli, structured outputs, cache i cennik dla `aiOfferGenerator`. |
+| Supabase MCP i `supabase/agent-skills` (instalacja za zgodą) | Migracje, `get_advisors` (bezpieczeństwo i RLS), generowanie typów TS. |
+| `vercel:vercel-schedules`, `vercel:env-vars`, `vercel:deployments-cicd`, `vercel:deploy` | Harmonogram w strefie Warszawy, zmienne środowiskowe, wdrożenia preview i produkcyjne. |
+| `vercel:verification`, `run`, Playwright | Sprawdzenie pełnych przepływów w przeglądarce na działającej aplikacji. |
+| `design:design-critique`, `design:accessibility-review`, `design:ux-copy` | Przegląd wyglądu, dostępności i polskich komunikatów w kluczowych widokach. |
+| `dataviz`, `vercel:react-best-practices` | Wykresy KPI w Recharts, wydajność tabel i dashboardu. |
+| `code-review`, `security-review` | Przegląd każdego etapu, szczególnie RLS, tokenów OAuth i reguły akceptacji. |
+
+---
+
+## 7. Pytania wpływające na implementację
+
+| Nr | Pytanie | Wpływ | Moja propozycja |
+| --- | --- | --- | --- |
+| P1 | Formuła z arkusza odejmuje VAT końcowy od kwot netto, czyli drugi raz. Przy 480 / 300 / 91 zł wychodzi zysk 55,72 zł zamiast 72,36 zł. Zostawić jak w arkuszu czy poprawić? | Wszystkie marże, progi, alerty, repricer, rozliczenia. | Poprawić, a wariant z arkusza zostawić jako przełącznik do porównania. |
+| P2 | Czy mnożnik 0,88 stosować także do strat? | Wartość przewidywanej straty. | Przy stracie bez podatku (strata = zarobek przed podatkiem). |
+| P3 | Załącznik nalicza sprzedawcy opłatę Smart od 1,59 do 9,99 zł za paczkę. Czy liczyć ją w kalkulatorze, czy przyjąć 0 zł jak w CLAUDE.md? | Kalkulator i rozliczenia. | Liczyć według progu kwoty zamówienia, jako pole edytowalne. |
+| P4 | Źródło prowizji: API Allegro (`offer-fee-preview`) czy własna tabela z PDF z ręcznym przypisaniem kategorii? | Złożoność E3, utrzymanie taryf. | API jako źródło główne, tabela z PDF jako kontrola i zapas. |
+| P5 | Skąd harmonogram ma brać ceny Amazon bez otwartej przeglądarki: płatne API danych (np. Keepa), Amazon PA-API (wymaga konta partnerskiego) czy pobieranie stron (ryzyko blokad)? Jakie rynki (amazon.pl, .de, inne)? | E2 (import z linku) i E6. | Adapter z jednym dostawcą API. Decyzja i klucz od Was. |
+| P6 | VAT od zakupu: czy zakupy mają polską fakturę z 23% VAT do odliczenia? Jakie źródło kursu walut (np. NBP)? | Kalkulator dla zakupów z zagranicy. | Stawka VAT zakupu jako pole źródła, kurs NBP z dnia odczytu. |
+| P7 | Czy wtyczka ma być podstawowym importem w kreatorze (otwiera Amazon w przeglądarce pracownicy), a import po stronie serwera tylko rezerwą? | E2. | Tak, wtyczka jako podstawowy import, ręczne wklejenie jako rezerwa. |
+| P8 | Czy obie aplikacje Allegro są zarejestrowane (produkcja i sandbox) i czy są konta testowe w sandboxie? | Testy E3. | Pracuję na sandboxie, produkcja dopiero w E10. |
+| P9 | Czy „zaakceptowany szkic Allegro” to nieaktywna oferta w Allegro, a publikacja (aktywacja) to druga, osobna akceptacja? Czy jedna akceptacja ma tworzyć ofertę i ją aktywować? | Maszyna stanów szkicu i liczba kroków akceptacji. | Dwa kroki: akceptacja szkicu tworzy nieaktywną ofertę, aktywacja odbywa się w osobnej, także zbiorczej, decyzji. |
+| P10 | Kod będzie w `C:\Users\tomas\Documents\Wystawiarka`. Czy podpiąć ten folder do repozytorium GitHub (wymaga go Vercel do automatycznych wdrożeń preview) i czy mam założyć nowy projekt Supabase (region UE) oraz projekt Vercel? Czy na komputerze są Node.js 22+ i Docker (do lokalnego Supabase)? | E0. | Prywatne repo GitHub jako kopia folderu, nowe projekty Supabase i Vercel, osobny projekt Supabase do testów. |
+
+Do etapu E1 będą też potrzebne adresy e-mail 5 użytkowników do zaproszeń. Nie wpływają na kod.
+
+---
+
+## 8. Kolejność prac po akceptacji
+
+1. E0, przy czym kalkulator buduję od razu z wariantami formuły z P1 i P2.
+2. E1 i E2 równolegle z przygotowaniem aplikacji Allegro po Waszej stronie (P8).
+3. E3, potem demonstracja pierwszego przepływu na sandboxie dla obu kont.
+4. E4, E5 i E8 mogą iść w dowolnej kolejności. E6 wymaga decyzji P5.
+5. E7, E9, E10.
+
+Po każdym etapie: wyniki testów, lista sprawdzonych wymagań z tabeli i link do preview.

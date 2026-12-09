@@ -185,19 +185,22 @@ Oznaczenia uprawnień: **P** to pracownica, **S** szefostwo (Tomek, Mikołaj), *
 
 ---
 
-## 6. Skille, których użyję
+## 6. Skille na każdym etapie
 
-| Skill / narzędzie | Do czego |
-| --- | --- |
-| `anthropic-skills:pdf` | Wyciągnięcie tabel prowizji z art. 8 i opłat Smart z art. 15 do `commission_rules` z ręczną kontrolą. |
-| `anthropic-skills:xlsx` | Kontrola formuł kalkulatora i wygenerowanie przypadków testowych z arkusza. |
-| `claude-api` | Aktualne ID modeli, structured outputs, cache i cennik dla `aiOfferGenerator`. |
-| Supabase MCP i `supabase/agent-skills` (instalacja za zgodą) | Migracje, `get_advisors` (bezpieczeństwo i RLS), generowanie typów TS. |
-| `vercel:vercel-schedules`, `vercel:env-vars`, `vercel:deployments-cicd`, `vercel:deploy` | Harmonogram w strefie Warszawy, zmienne środowiskowe, wdrożenia preview i produkcyjne. |
-| `vercel:verification`, `run`, Playwright | Sprawdzenie pełnych przepływów w przeglądarce na działającej aplikacji. |
-| `design:design-critique`, `design:accessibility-review`, `design:ux-copy` | Przegląd wyglądu, dostępności i polskich komunikatów w kluczowych widokach. |
-| `dataviz`, `vercel:react-best-practices` | Wykresy KPI w Recharts, wydajność tabel i dashboardu. |
-| `code-review`, `security-review` | Przegląd każdego etapu, szczególnie RLS, tokenów OAuth i reguły akceptacji. |
+Tomek prosi, żeby na każdym etapie używać skilli do budowy, bezpieczeństwa i UI/UX. Poniższe bramki są obowiązkowe: etap nie jest skończony, dopóki jego przeglądy nie przejdą albo dopóki każda uwaga nie zostanie naprawiona lub opisana w raporcie etapu.
+
+| Obszar | Skille i narzędzia | Kiedy |
+| --- | --- | --- |
+| Analiza materiałów | `anthropic-skills:pdf`, `anthropic-skills:xlsx` | E0 (kalkulator) i E3 (kontrolna tabela prowizji). |
+| Budowa: Next.js i Vercel | wersjonowana dokumentacja w `node_modules/next/dist/docs`, `vercel:react-best-practices`, `vercel:env-vars`, `vercel:vercel-schedules`, `vercel:deployments-cicd`, `vercel:deploy`, `vercel:vercel-functions`, `vercel:custom-metrics` | Każdy etap z kodem. Harmonogram w E6, wdrożenia preview od E0. |
+| Budowa: Supabase | Supabase MCP (`apply_migration`, `generate_typescript_types`, `get_advisors` dla bezpieczeństwa i wydajności), `supabase/agent-skills` (instalacja w E0) | Każda migracja, a `get_advisors` po każdej zmianie schematu. |
+| Budowa: AI | `claude-api` | E2 i E3 (generowanie treści, sugestie), E8 (podsumowania). |
+| Metoda pracy | `one-shot-prompting:tdd-cycle` (najpierw test) dla kalkulatora, reguły akceptacji i parserów, `one-shot-prompting:adr` dla kluczowych decyzji, `one-shot-prompting:verify-before-complete` przed zamknięciem etapu | Cały projekt. |
+| Bezpieczeństwo | `security-review` i `code-review` dla każdego etapu, `claude-security:attack-surface-analysis` (model zagrożeń) po E3 i przed E10, `claude-security` (pełny skan) przed E10, `vercel:vercel-firewall`, `vercel:botid` i `vercel:client-side-security` (CSP) przed produkcją | Po każdym etapie, pełny skan przed odbiorem. |
+| UI/UX | `superdesign` (projekt układu kreatora, dashboardu, alertów i akceptacji przed kodowaniem widoków), `design:design-system` (typografia, kolory, statusy), `design:ux-copy` (polskie komunikaty), `design:design-critique` i `design:accessibility-review` (przegląd gotowych widoków), `dataviz` (wykresy KPI) | Projekt w E1 przed pierwszymi widokami, przegląd po każdym etapie z UI. |
+| Weryfikacja | `vercel:verification`, `run`, Playwright (desktop i 390 px), `vercel:access-protected-vercel-deployment` | Koniec każdego etapu, na preview. |
+
+Raport z każdego etapu zawiera: wyniki testów, uwagi z przeglądów bezpieczeństwa i UI z rozstrzygnięciem oraz zrzuty ekranu kluczowych widoków.
 
 ---
 

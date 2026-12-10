@@ -1,4 +1,4 @@
-// Synchronizacja zmian ofert (GET /sale/offer-events) wszystkich połączonych kont Allegro co 5 minut (Vercel Schedules, plan Pro — na Hobby minimum to 15 minut, prywatna funkcja).
+// Synchronizacja zmian ofert (GET /sale/offer-events) wszystkich połączonych kont Allegro co 15 minut (Vercel Schedules, plan Hobby: jitter 15 min, prywatna funkcja).
 // Tylko odczyt z Allegro; handleSchedule odrzuca wywołania, które nie pochodzą z harmonogramu.
 import { handleSchedule } from '@vercel/schedules';
 import { refreshAllAssortments } from '@/lib/allegroImport';
@@ -10,7 +10,7 @@ const RESERVE_MS = 60_000;
 
 export const POST = handleSchedule(async (metadata) => {
   // Po przestoju harmonogram dostarcza zaległe uruchomienia; stare pomijamy, bo kolejne dogoni zdarzenia od kursora.
-  if (Date.now() - metadata.scheduledAt.getTime() > 4 * 60_000) return;
+  if (Date.now() - metadata.scheduledAt.getTime() > 20 * 60_000) return; // jitter Hobby przesuwa start nawet o 15 min
   // Po terminie nie zaczynamy kolejnej strony ani konta; przerwany import wznowi następne uruchomienie.
   const results = await refreshAllAssortments(Date.now() + maxDuration * 1000 - RESERVE_MS);
   console.log(`refresh-assortment ${metadata.executionId}`, JSON.stringify(results.map((r) => ({

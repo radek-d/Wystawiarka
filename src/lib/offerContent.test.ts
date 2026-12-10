@@ -93,6 +93,12 @@ describe('walidacja treści', () => {
     expect(fields.join('|')).toMatch(/Amazon/);
     expect(fields.join('|')).toMatch(/Acme/);
   });
+  it('wykrywa zakazane słowa z polskimi literami w granicach słowa', () => {
+    const forbidden = (title: string) => validateOfferContent({ ...base(), title }).some((i) => /zakazane/.test(i.message));
+    expect(forbidden('LAMPA NOWOŚĆ')).toBe(true);
+    expect(forbidden('LAMPA ZESTAWÓW')).toBe(true);
+    expect(forbidden('LATARKA SUPERMOCNA')).toBe(false);
+  });
 });
 
 describe('opis Allegro', () => {
@@ -105,5 +111,15 @@ describe('opis Allegro', () => {
     expect(d.sections[1].items[0]).toEqual({ type: 'IMAGE', url: 'u1' });
     expect(d.sections[4].items).toHaveLength(1);
     expect(JSON.stringify(d)).toContain('&lt;b&gt;x&lt;/b&gt;');
+  });
+
+  it('tytuł jako nagłówek 2, nagłówki korzyści tylko pogrubione', () => {
+    const r = parseWritingBlocks(SAMPLE);
+    if (!r.ok) throw new Error();
+    const d = buildAllegroDescription(r.content, [null, null, null, null]);
+    expect(d.sections[0].items[0]).toEqual({ type: 'TEXT', content: `<h2>${r.content.title}</h2>` });
+    const benefits = (d.sections[1].items[0] as { content: string }).content;
+    expect(benefits.startsWith(`<p><b>${r.content.benefits[0].heading}</b></p>`)).toBe(true);
+    expect(benefits).not.toContain('<h');
   });
 });

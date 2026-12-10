@@ -1,4 +1,5 @@
-// Zdjęcia szkicu: dodanie z galerii Amazon (sourceUrl) lub z dysku (multipart), obrót, kolejność i usunięcie.
+// Zdjęcia szkicu: dodanie z galerii Amazon (sourceUrl) lub z dysku (multipart), podmiana po edycji (multipart + replace),
+// obrót, kolejność i usunięcie.
 // Każda zmiana zestawu zwiększa image_set_version w bazie i unieważnia wcześniejszy przegląd zdjęć.
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
@@ -9,7 +10,11 @@ export const maxDuration = 60;
 
 const BUCKET = 'product-images';
 const AMAZON_IMAGE_HOSTS = /^(m\.media-amazon\.com|images-(na|eu|fe)\.ssl-images-amazon\.com)$/;
-const MAX_BYTES = 15 * 1024 * 1024;
+// Vercel odrzuca treść żądania powyżej ~4,5 MB jeszcze przed funkcją; przeglądarka zmniejsza większe pliki.
+const MAX_BYTES = 4 * 1024 * 1024;
+const TOO_LARGE = 'Plik jest za duży (limit 4 MB). Zmniejsz zdjęcie albo zapisz je jako JPEG.';
+// Ochrona przed „bombą pikselową”: mały plik o ogromnej rozdzielczości.
+const SHARP = { limitInputPixels: 40_000_000, failOn: 'error' } as const;
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -27,8 +32,8 @@ async function loadDraft(id: string) {
 
 /** Normalizacja do JPEG (obsługa AVIF/WEBP/PNG, usunięcie metadanych). */
 async function toJpeg(input: Buffer) {
-  const img = sharp(input, { failOn: 'error' }).autoOrient().flatten({ background: '#ffffff' });
-  const meta = await sharp(input).metadata();
+  const img = sharp(input, SHARP).autoOrient().flatten({ background: '#ffffff' });
+  const meta = await sharp(input, SHARP).metadata();
   if ((meta.width ?? 0) < 300 || (meta.height ?? 0) < 300) throw new HttpError(422, 'Zdjęcie jest za małe (minimum 300 × 300 px)');
   return img.resize({ width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 90 }).toBuffer();
 }
@@ -40,7 +45,8 @@ async function fetchAmazonImage(raw: string) {
   const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15_000) }).catch(() => null);
   if (!res?.ok) throw new HttpError(502, 'Nie udało się pobrać zdjęcia z Amazon', 'IMAGE_FETCH');
   const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length > MAX_BYTES) throw new HttpError(413, 'Zdjęcie jest za duże');
+  // Pobranie z Amazon nie przechodzi przez limit treści żądania Vercel, więc dopuszcza większe pliki.
+  if (buf.length > 15 * 1024 * 1024) throw new HttpError(413, 'Zdjęcie z Amazon jest za duże', 'TOO_LARGE');
   return buf;
 }
 
@@ -51,10 +57,15 @@ export async function POST(req: Request, ctx: Ctx) {
     let input: Buffer;
     let source: 'amazon' | 'upload';
     let sourceUrl: string | null = null;
+    let replace: string | null = null;
     if (req.headers.get('content-type')?.startsWith('multipart/form-data')) {
-      const file = (await req.formData()).get('file');
+      const form = await req.formData();
+      const file = form.get('file');
+      const r = form.get('replace');
+      if (r !== null && (typeof r !== 'string' || !z.uuid().safeParse(r).success)) throw new HttpError(400, 'Nieprawidłowe zdjęcie do podmiany');
+      replace = r;
       if (!(file instanceof File)) throw new HttpError(400, 'Brak pliku');
-      if (file.size > MAX_BYTES) throw new HttpError(413, 'Plik jest za duży (maks. 15 MB)');
+      if (file.size > MAX_BYTES) throw new HttpError(413, TOO_LARGE, 'TOO_LARGE');
       input = Buffer.from(await file.arrayBuffer());
       source = 'upload';
     } else {
@@ -71,6 +82,17 @@ export async function POST(req: Request, ctx: Ctx) {
     const path = `${base}.jpg`;
     const up = await sb.storage.from(BUCKET).upload(path, jpeg, { contentType: 'image/jpeg' });
     if (up.error) throw new HttpError(503, 'Magazyn zdjęć jest niedostępny', 'STORAGE');
+
+    if (replace) {
+      // Edytowana wersja: nowy plik, original_path bez zmian (do „Przywróć oryginał”). Zmiana cofa przegląd zdjęć.
+      const { data: row, error } = await sb.from('draft_images').update({ storage_path: path }).eq('id', replace).eq('draft_id', draft.id)
+        .select('id, position, storage_path, source').maybeSingle();
+      if (error || !row) {
+        await sb.storage.from(BUCKET).remove([path]);
+        throw new HttpError(404, 'Nie znaleziono zdjęcia do podmiany');
+      }
+      return Response.json({ image: row });
+    }
 
     const { data: last } = await sb.from('draft_images').select('position').eq('draft_id', draft.id).order('position', { ascending: false }).limit(1).maybeSingle();
     const { data: row, error } = await sb.from('draft_images')
@@ -109,7 +131,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
     if (!img) throw new HttpError(404, 'Nie znaleziono zdjęcia');
     const dl = await sb.storage.from(BUCKET).download(img.storage_path);
     if (dl.error) throw new HttpError(503, 'Magazyn zdjęć jest niedostępny', 'STORAGE');
-    const rotated = await sharp(Buffer.from(await dl.data.arrayBuffer())).rotate(b.degrees).jpeg({ quality: 90 }).toBuffer();
+    const rotated = await sharp(Buffer.from(await dl.data.arrayBuffer()), SHARP).rotate(b.degrees).jpeg({ quality: 90 }).toBuffer();
     const path = `${draft.allegro_account_id}/${draft.id}/${randomUUID()}.jpg`;
     const up = await sb.storage.from(BUCKET).upload(path, rotated, { contentType: 'image/jpeg' });
     if (up.error) throw new HttpError(503, 'Magazyn zdjęć jest niedostępny', 'STORAGE');

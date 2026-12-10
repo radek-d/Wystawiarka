@@ -8,16 +8,23 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Missing } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
+import { helperGenerate, useHelperStatus } from '@/components/chatgptHelper';
 import { parseWritingBlocks, validateOfferContent, type OfferContent, type ProductFacts } from '@/lib/offerContent';
 
 const EMPTY: OfferContent = {
   title: '', benefits: Array.from({ length: 4 }, () => ({ heading: '', body: '' })), specification: [], faq: [],
 };
 
-export function SectionEditor({ aiEnabled, facts, draftId, content, onChange, editable }: {
-  aiEnabled: boolean; facts: ProductFacts; draftId: string | null; content: OfferContent | null; onChange: (c: OfferContent) => void; editable: boolean;
+export type ChatgptState = 'unconfigured' | 'disconnected' | 'ready';
+
+export function SectionEditor({ aiEnabled, chatgpt, facts, draftId, content, onChange, editable }: {
+  aiEnabled: boolean; chatgpt: ChatgptState; facts: ProductFacts; draftId: string | null; content: OfferContent | null; onChange: (c: OfferContent) => void; editable: boolean;
 }) {
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<null | 'generate' | 'chatgpt'>(null);
+  const { status: helper } = useHelperStatus();
+  // Generowanie z planu: przez Wystawiarkę (zatwierdzona aplikacja OpenAI) albo przez lokalnego pomocnika.
+  const localReady = chatgpt !== 'ready' && helper.state === 'connected' && helper.planUsage;
+  const planReady = chatgpt === 'ready' || localReady;
   const [aiError, setAiError] = useState<string | null>(null);
   const [paste, setPaste] = useState<string | null>(null);
   const [pasted, setPasted] = useState<OfferContent | null>(null);
@@ -27,21 +34,30 @@ export function SectionEditor({ aiEnabled, facts, draftId, content, onChange, ed
   const issues = content ? validateOfferContent(content, { brand: facts.brand }) : [];
   const issuesFor = (f: string) => issues.filter((i) => i.field === f || i.field.startsWith(`${f}.`));
 
-  async function generate(force = false) {
-    setBusy(true);
+  async function generate(mode: 'generate' | 'chatgpt', force = false) {
+    setBusy(mode);
     setAiError(null);
     try {
-      const r = await api<{ status: string; content?: OfferContent; missing?: string; cached?: boolean }>('/api/ai/generate-offer',
-        { json: { mode: 'generate', facts, draftId, force } });
+      type R = { status: string; content?: OfferContent; missing?: string; cached?: boolean };
+      let r: R;
+      if (mode === 'chatgpt' && localReady) {
+        // Pomocnik lokalny: serwer przygotowuje zapytanie, pomocnik woła ChatGPT, serwer waliduje wynik.
+        const p = await api<R & { instructions?: string; input?: string; schema?: unknown }>('/api/ai/generate-offer', { json: { mode: 'local_prepare', facts, force } });
+        r = p.status === 'prepared'
+          ? await api<R>('/api/ai/generate-offer', { json: { mode: 'local_result', facts, draftId, local: await helperGenerate({ instructions: p.instructions!, input: p.input!, schema: p.schema }) } })
+          : p;
+      } else {
+        r = await api<R>('/api/ai/generate-offer', { json: { mode, facts, draftId, force } });
+      }
       if (r.status === 'insufficient_data') setAiError(`Za mało danych: ${r.missing}`);
       else if (r.content) {
         onChange(r.content);
-        toast.success(r.cached ? 'Wstawiono zapisany wcześniej wynik dla tych samych danych' : 'Wygenerowano treść — sprawdź ją przed zapisem');
+        toast.success(r.cached ? 'Wstawiono zapisany wcześniej wynik dla tych samych danych' : `Wygenerowano treść${mode === 'chatgpt' ? ' z planu ChatGPT' : ''} — sprawdź ją przed zapisem`);
       }
     } catch (e) {
       setAiError(e instanceof ApiError ? e.message : 'Nie udało się wygenerować treści');
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
@@ -63,13 +79,22 @@ export function SectionEditor({ aiEnabled, facts, draftId, content, onChange, ed
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="content-h" className="mr-auto font-medium">2. Tytuł i opis</h2>
         {/* Trybem głównym jest Claude Chat na koncie użytkownika; generowanie przez API tylko gdy skonfigurowano klucz. */}
-        <Button size="sm" variant={aiEnabled ? 'outline' : 'default'} onClick={copyPrompt} disabled={!editable}>Kopiuj prompt do Claude Chat</Button>
+        <Button size="sm" variant={aiEnabled || planReady ? 'outline' : 'default'} onClick={copyPrompt} disabled={!editable}>Kopiuj prompt do Claude Chat</Button>
         <Button size="sm" variant="outline" onClick={() => setPaste(paste === null ? '' : null)} disabled={!editable}>Wklej wynik z czatu</Button>
-        {aiEnabled && <Button size="sm" variant="ghost" onClick={() => generate(!!content)} disabled={!editable || busy}>{busy ? 'Generowanie…' : content ? 'Generuj ponownie przez API' : 'Generuj przez API'}</Button>}
+        {planReady && <Button size="sm" onClick={() => generate('chatgpt', !!content)} disabled={!editable || !!busy}>{busy === 'chatgpt' ? 'Generowanie…' : content ? 'Generuj ponownie z ChatGPT' : 'Generuj z ChatGPT'}</Button>}
+        {!planReady && helper.state !== 'checking' && <a href="/settings/ai" className="text-xs underline text-muted-foreground">
+          {helper.state === 'origin_blocked' ? `Pomocnik ChatGPT: ${helper.message}` : 'Połącz ChatGPT, aby generować z planu'}</a>}
+        {aiEnabled && <Button size="sm" variant="ghost" onClick={() => generate('generate', !!content)} disabled={!editable || !!busy}>{busy === 'generate' ? 'Generowanie…' : content ? 'Generuj ponownie przez API' : 'Generuj przez API'}</Button>}
       </div>
       {!content && paste === null && (
         <p className="text-xs text-muted-foreground">
           Skopiuj prompt, wklej go w Claude Chat na swoim koncie, a odpowiedź (5 bloków) wklej z powrotem przyciskiem „Wklej wynik z czatu”. Treść możesz też wpisać ręcznie poniżej.
+        </p>
+      )}
+      {planReady && (
+        <p className="text-xs text-muted-foreground">
+          Generuj z ChatGPT korzysta z limitu Twojego planu ChatGPT (Using ChatGPT plan){localReady ? ' przez pomocnika na tym komputerze' : ''}.{' '}
+          <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer" className="underline">Zarządzaj limitem</a>
         </p>
       )}
       {aiError && <p role="alert" className="rounded-md border border-warn/30 bg-warn-soft p-2 text-sm text-warn">{aiError} Treść w edytorze nie została zmieniona.</p>}
@@ -130,8 +155,12 @@ export function SectionEditor({ aiEnabled, facts, draftId, content, onChange, ed
             <Label htmlFor="c-spec">Specyfikacja („Nazwa: wartość”, jeden parametr w wierszu)</Label>
             <Textarea id="c-spec" rows={5} disabled={!editable} defaultValue={c.specification.map((s) => `${s.name}: ${s.value}`).join('\n')}
               key={c.specification.map((s) => s.name + s.value).join('|')}
-              onBlur={(e) => set({ specification: e.target.value.split('\n').map((l) => l.split(/:\s*/)).filter((p) => p.length > 1)
-                .map(([name, ...v]) => ({ name: name.trim(), value: v.join(': ').trim() })) })} />
+              // Dzielimy na pierwszym „: ” (dwukropek ze spacją), by wartości typu 10:20 zostały nietknięte; bez spacji — pierwszy dwukropek.
+              onBlur={(e) => set({ specification: e.target.value.split('\n').flatMap((l) => {
+                const i = l.search(/:\s/);
+                const k = i >= 0 ? i : l.indexOf(':');
+                return k >= 0 ? [{ name: l.slice(0, k).trim(), value: l.slice(k + 1).trim() }] : [];
+              }) })} />
             {issuesFor('specification').map((i, n) => <p key={n} className="mt-1 text-xs text-bad">{i.message}</p>)}
           </div>
           <div>

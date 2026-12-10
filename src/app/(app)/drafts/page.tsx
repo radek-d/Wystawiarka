@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { getWorkspace } from '@/lib/accounts';
-import { supabaseServer } from '@/lib/supabase';
+import { getSession, supabaseServer } from '@/lib/supabase';
 import { EmptyState } from '@/components/common';
 import { DraftsQueue, type QueueRow } from './DraftsQueue';
 
@@ -11,9 +11,9 @@ type Calc = { result?: { marginPct: number | null; profitNet: number }; meetsThr
 export default async function DraftsPage() {
   const { current } = await getWorkspace();
   if (!current) return <EmptyState title="Brak konta Allegro">Nie masz dostępu do żadnego konta Allegro.</EmptyState>;
-  const sb = await supabaseServer();
+  const [sb, session] = await Promise.all([supabaseServer(), getSession()]);
   const { data: drafts } = await sb.from('drafts')
-    .select('id, status, title, content, category_id, category_name, category_confirmed, price_gross, purchase_gross, calculation, image_set_version, allegro_offer_id, last_error, updated_at, created_at, amazon_url, profiles!drafts_created_by_fkey(full_name, email)')
+    .select('id, status, title, content, category_id, category_name, category_confirmed, price_gross, purchase_gross, calculation, image_set_version, allegro_offer_id, last_error, updated_at, created_at, amazon_url, created_by, profiles!drafts_created_by_fkey(full_name, email)')
     .eq('allegro_account_id', current.id).order('updated_at', { ascending: false }).limit(200);
   const ids = (drafts ?? []).map((d) => d.id);
   const [{ data: reviews }, { data: images }] = ids.length
@@ -45,6 +45,8 @@ export default async function DraftsPage() {
       marginPct: calc?.result?.marginPct ?? null, meetsThreshold: calc?.meetsThreshold ?? null, requiredMarginPct: calc?.requiredMarginPct ?? null,
       imageCount, reviewed, missing, offerId: d.allegro_offer_id, lastError: d.last_error, updatedAt: d.updated_at,
       author: author?.full_name || author?.email || '—', amazonUrl: d.amazon_url,
+      // To samo co polityka drafts_delete w bazie; tu tylko do pokazania przycisku.
+      canDelete: (!!session?.fullAccess || d.created_by === session?.userId) && !d.allegro_offer_id && !['APPROVED', 'CREATING', 'UNCERTAIN'].includes(d.status),
     };
   });
 

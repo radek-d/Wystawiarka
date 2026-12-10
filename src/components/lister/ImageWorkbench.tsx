@@ -2,29 +2,56 @@
 // Zdjęcia szkicu: galeria z Amazon do wyboru, upload z dysku, kolejność, zdjęcie główne, obrót, usuwanie
 // i ręczne potwierdzenie przeglądu (każda zmiana zestawu cofa potwierdzenie).
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, RotateCw, Star, Trash2, Upload } from 'lucide-react';
+import { ArrowDown, ArrowUp, Pencil, RotateCw, Star, Trash2, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Missing, Pill } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
 import { confirmImages, draftImages } from '@/app/(app)/lister/actions';
+import { ImageEditor } from './ImageEditor';
 
-type Img = { id: string; position: number; url: string | null; source: string; source_url: string | null };
-type State = { images: Img[]; review: { at: string; by: string | null } | null };
+type Img = { id: string; position: number; url: string | null; originalUrl: string | null; source: string; source_url: string | null };
+type State = { images: Img[]; version: number; review: { at: string; by: string | null } | null };
+
+const UPLOAD_SOFT_LIMIT = 3.5 * 1024 * 1024;
+const MAX_SIDE = 2560;
+
+/** Duży plik zmniejszamy w przeglądarce (dłuższy bok ≤ 2560 px, JPEG), bo Vercel odrzuca żądania powyżej ~4,5 MB. */
+async function fitForUpload(file: Blob): Promise<Blob> {
+  if (file.size <= UPLOAD_SOFT_LIMIT) return file;
+  const bmp = await createImageBitmap(file).catch(() => null);
+  if (!bmp) return file; // przeglądarka nie odczyta formatu — serwer zwróci czytelny błąd
+  const k = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  return new Promise((ok) => c.toBlob((b) => ok(b ?? file), 'image/jpeg', 0.92));
+}
+
+/** Komunikat błędu uploadu; 413 bez JSON pochodzi z platformy (limit treści żądania). */
+function errorText(e: unknown, fallback: string) {
+  if (!(e instanceof ApiError)) return fallback;
+  return e.status === 413 && e.code !== 'TOO_LARGE' ? 'Plik jest za duży (limit 4 MB)' : e.message;
+}
 
 export function ImageWorkbench({ draftId, ensureDraft, gallery, editable }: {
   draftId: string | null; ensureDraft: () => Promise<string | null>; gallery: string[]; editable: boolean;
 }) {
-  const [state, setState] = useState<State>({ images: [], review: null });
+  const [state, setState] = useState<State>({ images: [], version: 0, review: null });
   const [busy, setBusy] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ img: Img; n: number } | null>(null);
 
   const reload = useCallback(async (id = draftId) => {
     if (!id) return;
     const r = await draftImages(id);
-    setState({ images: r.images, review: r.review });
+    setState({ images: r.images, version: r.imageSetVersion, review: r.review });
   }, [draftId]);
   useEffect(() => {
-    if (draftId) draftImages(draftId).then((r) => setState({ images: r.images, review: r.review }));
+    if (draftId) draftImages(draftId).then((r) => setState({ images: r.images, version: r.imageSetVersion, review: r.review }));
   }, [draftId]);
 
   async function run(label: string, fn: (id: string) => Promise<unknown>) {
@@ -35,7 +62,7 @@ export function ImageWorkbench({ draftId, ensureDraft, gallery, editable }: {
       await fn(id);
       await reload(id);
     } catch (e) {
-      toast.error(e instanceof ApiError ? e.message : 'Operacja na zdjęciach nie powiodła się');
+      toast.error(errorText(e, 'Operacja na zdjęciach nie powiodła się'));
     } finally {
       setBusy(null);
     }
@@ -65,7 +92,7 @@ export function ImageWorkbench({ draftId, ensureDraft, gallery, editable }: {
             {img.url ? <img src={img.url} alt={`Zdjęcie ${n + 1}`} className="size-16 rounded object-contain bg-muted" /> : <div className="size-16 rounded bg-muted" />}
             <div className="min-w-0 flex-1 text-xs">
               <p className="font-medium">{n === 0 ? 'Zdjęcie główne' : `Zdjęcie ${n + 1}`}</p>
-              <p className="text-muted-foreground">{img.source === 'upload' ? 'Z dysku' : 'Z Amazon'}{n < 4 && ` · opis, wiersz ${n + 1}`}</p>
+              <p className="text-muted-foreground">{img.source === 'upload' ? 'Z dysku' : 'Z Amazon'}{img.originalUrl && ' · edytowane'}{n < 4 && ` · opis, wiersz ${n + 1}`}</p>
             </div>
             {editable && (
               <div className="flex flex-col gap-0.5">
@@ -75,6 +102,7 @@ export function ImageWorkbench({ draftId, ensureDraft, gallery, editable }: {
                   <Button size="icon-xs" variant="ghost" aria-label="Przesuń niżej" disabled={!!busy || n === state.images.length - 1} onClick={() => move(n, n + 1)}><ArrowDown /></Button>
                 </div>
                 <div className="flex gap-0.5">
+                  <Button size="icon-xs" variant="ghost" aria-label="Edytuj zdjęcie" disabled={!!busy || !img.url} onClick={() => setEditing({ img, n })}><Pencil /></Button>
                   <Button size="icon-xs" variant="ghost" aria-label="Obróć o 90°" disabled={!!busy}
                     onClick={() => run('rotate', (id) => api(`/api/drafts/${id}/images`, { method: 'PATCH', json: { rotate: img.id, degrees: 90 } }))}><RotateCw /></Button>
                   <Button size="icon-xs" variant="ghost" aria-label="Usuń zdjęcie" disabled={!!busy}
@@ -97,7 +125,7 @@ export function ImageWorkbench({ draftId, ensureDraft, gallery, editable }: {
                 run('upload', async (id) => {
                   for (const f of files) {
                     const fd = new FormData();
-                    fd.append('file', f);
+                    fd.append('file', await fitForUpload(f), f.name);
                     await api(`/api/drafts/${id}/images`, { method: 'POST', body: fd });
                   }
                 });
@@ -124,14 +152,34 @@ export function ImageWorkbench({ draftId, ensureDraft, gallery, editable }: {
             onClick={async () => {
               if (!draftId) return;
               setBusy('review');
-              const r = await confirmImages(draftId);
+              // Potwierdzamy wersję zestawu, którą pracownik ma na ekranie; inna wersja → STALE i odświeżenie.
+              const r = await confirmImages(draftId, state.version);
               setBusy(null);
-              if (!r.ok) toast.error(r.error ?? 'Nie udało się potwierdzić przeglądu');
-              else { toast.success('Potwierdzono przegląd zdjęć'); reload(); }
+              if (r.ok) { toast.success('Potwierdzono przegląd zdjęć'); reload(); }
+              else {
+                toast.error(r.error ?? 'Nie udało się potwierdzić przeglądu');
+                if (r.code === 'STALE') reload();
+              }
             }}>
             {state.review ? 'Potwierdź ponownie' : 'Potwierdzam przegląd zdjęć'}
           </Button>
         </>
+      )}
+      {editing?.img.url && (
+        <ImageEditor open onOpenChange={(o) => { if (!o) setEditing(null); }}
+          title={editing.n === 0 ? 'zdjęcie główne' : `zdjęcie ${editing.n + 1}`} url={editing.img.url} originalUrl={editing.img.originalUrl}
+          onSave={async (jpeg) => {
+            const fd = new FormData();
+            fd.append('file', await fitForUpload(jpeg), 'edycja.jpg');
+            fd.append('replace', editing.img.id);
+            try {
+              await api(`/api/drafts/${draftId}/images`, { method: 'POST', body: fd });
+            } catch (e) {
+              throw new Error(errorText(e, 'Nie udało się zapisać zdjęcia'));
+            }
+            await reload();
+            toast.success('Zapisano edytowane zdjęcie — potwierdź ponownie przegląd zdjęć');
+          }} />
       )}
       {state.review && (
         <p className="text-xs text-muted-foreground">

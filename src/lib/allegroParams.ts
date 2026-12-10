@@ -47,3 +47,23 @@ export function missingRequired(defs: AllegroParameter[], values: ParamValue[]) 
 /** Format pola parameters w żądaniu do Allegro. */
 export const toAllegroParameters = (values: ParamValue[]) =>
   values.map(({ id, valuesIds, values: vals }) => (valuesIds?.length ? { id, valuesIds } : { id, values: vals ?? [] }));
+
+export const normText = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+
+const MIN_QUOTE = 8; // krótszy cytat („12”, „tak”) pasuje do prawie każdych danych
+
+/** Czy cały cytat (min. 8 znaków) jest w danych produktu i wartość występuje w cytacie. `facts` po normText. */
+export function fullyConfirmed(def: AllegroParameter, s: { valueId: string; value: string; source: string }, facts: string) {
+  const src = normText(s.source);
+  if (src.length < MIN_QUOTE || !facts.includes(src)) return false;
+  const shown = s.valueId ? def.dictionary?.find((d) => d.id === s.valueId)?.value ?? '' : s.value;
+  const val = normText(shown);
+  if (!val) return false;
+  // Liczby porównujemy po cyfrach (12,5 = 12.5) i w granicach liczby: 12 nie pasuje do „120 W” ani „1.12”.
+  if (/^[\d.,\s]+$/.test(val)) {
+    const n = val.replace(/,/g, '.').replace(/\s/g, '').replace(/\./g, '\\.');
+    return new RegExp(`(?<!\\d)(?<!\\d\\.)${n}(?!\\.?\\d)`).test(src.replace(/,/g, '.'));
+  }
+  return src.includes(val);
+}
+

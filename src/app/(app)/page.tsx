@@ -24,7 +24,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const filter = await searchParams;
   const sb = await supabaseServer();
   const [offers, { data: drafts }] = await Promise.all([
-    loadOffers(current.id),
+    loadOffers(current.id, { own: true }),
     sb.from('drafts')
       .select('id, status, title, last_error, updated_at, profiles!drafts_created_by_fkey(full_name, email)')
       .eq('allegro_account_id', current.id).in('status', Object.keys(REASON)).order('updated_at', { ascending: false }).limit(50),

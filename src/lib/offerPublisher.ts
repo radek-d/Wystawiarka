@@ -1,18 +1,24 @@
 import 'server-only';
 // Utworzenie nieaktywnej oferty w Allegro na podstawie zaakceptowanego szkicu (D9: publikacja to osobny krok).
 // Operacja ma stały klucz idempotencji (szkic + akceptacja); przy niepewnym wyniku najpierw uzgadniamy stan z Allegro.
-import { allegro, AllegroError, categoryParameters, uploadImage } from '@/lib/allegroClient';
+import { allegro, AllegroError, categoryParameters, commissionPreview, uploadImage } from '@/lib/allegroClient';
 import { toAllegroParameters, type ParamValue } from '@/lib/allegroParams';
-import { buildAllegroDescription, type OfferContent } from '@/lib/offerContent';
+import { buildAllegroDescription, validateOfferContent, type OfferContent } from '@/lib/offerContent';
+import { calculate, DEFAULT_THRESHOLDS, formatPct, meetsThreshold, MIN_PROFIT_NET, requiredMargin, type MarginThreshold } from '@/lib/pricingCalculator';
+import type { CalculationSnapshot } from '@/lib/pricingServer';
 import { HttpError, supabaseAdmin } from '@/lib/supabase';
 
 type Admin = ReturnType<typeof supabaseAdmin>;
 type Draft = {
   id: string; allegro_account_id: string; status: string; title: string; content: OfferContent; category_id: string;
   parameters: ParamValue[]; price_gross: number; stock: number; image_set_version: number; updated_at: string;
-  amazon_source_id: string | null; amazon_url: string | null;
+  amazon_source_id: string | null; amazon_url: string | null; allegro_offer_id: string | null;
+  purchase_gross: number | null; calculation: CalculationSnapshot | null; source_data: Record<string, unknown> | null;
 };
-type Operation = { id: string; status: string; allegro_offer_id: string | null; attempts: number; response: unknown };
+type Operation = { id: string; status: string; allegro_offer_id: string | null; attempts: number; response: unknown; updated_at: string };
+const OP_COLUMNS = 'id, status, allegro_offer_id, attempts, response, updated_at';
+/** Operacja „sent” młodsza niż to okno może jeszcze trwać w innym wywołaniu (wysyłka zdjęć + POST). */
+const IN_FLIGHT_MS = 5 * 60_000;
 
 const REQUIRED_DEFAULTS = ['shipping_rates', 'handling_time', 'return_policy', 'implied_warranty', 'responsible_person', 'responsible_producer'] as const;
 const DEFAULT_LABEL: Record<string, string> = {
@@ -26,15 +32,90 @@ async function failDraft(admin: Admin, draftId: string, op: Operation | null, st
   await admin.from('diagnostic_events').insert({ module: 'allegro_publish', code: status, message, ref: { draft_id: draftId, operation_id: op?.id ?? null } });
 }
 
+/** Producent i osoba odpowiedzialna z ustawień konta; informacja o bezpieczeństwie: uzgodniony tekst „x”. */
+const SAFETY_TEXT = 'x';
+function gpsrFields(def: Record<string, string>) {
+  return {
+    responsiblePerson: { id: def.responsible_person },
+    responsibleProducer: { type: 'ID', id: def.responsible_producer },
+    safetyInformation: { type: 'TEXT', description: SAFETY_TEXT },
+  };
+}
+
+type OfferGpsr = {
+  images?: string[];
+  productSet?: { product: { id: string }; quantity?: unknown; responsiblePerson?: unknown; responsibleProducer?: unknown; safetyInformation?: unknown }[];
+  validation?: { errors?: { userMessage?: string; message?: string }[] };
+};
+
+/**
+ * Allegro potrafi pominąć dane GPSR przy tworzeniu oferty z nowym produktem. Po utworzeniu uzupełniamy brakujące pola
+ * (bez nadpisywania ustawionych ręcznie) i zwracamy braki, które Allegro nadal zgłasza.
+ */
+async function ensureGpsr(admin: Admin, d: Draft, offerId: string): Promise<string | null> {
+  try {
+    const path = `/sale/product-offers/${offerId}`;
+    let { data: o } = await allegro<OfferGpsr>(d.allegro_account_id, path);
+    const set = o.productSet ?? [];
+    if (set.some((x) => !x.responsiblePerson || !x.responsibleProducer || !x.safetyInformation)) {
+      const { data: defaults } = await admin.from('seller_defaults').select('key, value_id').eq('allegro_account_id', d.allegro_account_id);
+      const want = gpsrFields(Object.fromEntries((defaults ?? []).map((x) => [x.key, x.value_id])));
+      // PATCH tablicy productSet zastępuje ją w całości: bez zdjęć zgłoszony (nowy) produkt traci galerię, więc wysyłamy je ponownie.
+      const images = o.images ?? [];
+      await allegro(d.allegro_account_id, path, { method: 'PATCH', body: { ...(images.length ? { images } : {}), productSet: set.map((x) => ({
+        product: { id: x.product.id, ...(images.length ? { images } : {}) }, ...(x.quantity ? { quantity: x.quantity } : {}),
+        responsiblePerson: x.responsiblePerson ?? want.responsiblePerson,
+        responsibleProducer: x.responsibleProducer ?? want.responsibleProducer,
+        safetyInformation: x.safetyInformation ?? want.safetyInformation,
+      })) } });
+      ({ data: o } = await allegro<OfferGpsr>(d.allegro_account_id, path));
+    }
+    const errors = (o.validation?.errors ?? []).map((e) => e.userMessage || e.message).filter(Boolean);
+    return errors.length ? `Allegro zgłasza braki w ofercie: ${errors.join('; ')}` : null;
+  } catch (e) {
+    return `Nie udało się sprawdzić danych GPSR w Allegro: ${e instanceof Error ? e.message : 'błąd'}`;
+  }
+}
+
+/** Zapis utworzonej oferty. Operację potwierdzamy na końcu: jeśli zapis rejestru lub szkicu się nie uda, ponowienie go dokończy. */
 async function markCreated(admin: Admin, d: Draft, op: Operation, offerId: string, allegroStatus: string | null) {
-  await admin.from('allegro_operations').update({ status: 'confirmed', allegro_offer_id: offerId, error: null, updated_at: new Date().toISOString() }).eq('id', op.id);
-  await admin.from('offers').upsert({
+  const { error } = await admin.from('offers').upsert({
     allegro_account_id: d.allegro_account_id, allegro_offer_id: offerId, draft_id: d.id, amazon_source_id: d.amazon_source_id,
     amazon_url: d.amazon_url, title: d.title, status: allegroStatus ?? 'INACTIVE', price_gross: d.price_gross, category_id: d.category_id,
     updated_at: new Date().toISOString(),
   }, { onConflict: 'allegro_account_id,allegro_offer_id' });
-  await admin.from('drafts').update({ status: 'CREATED_INACTIVE', allegro_offer_id: offerId, last_error: null }).eq('id', d.id);
+  if (error) throw new Error(`offers upsert: ${error.message}`);
+  const gpsrIssue = await ensureGpsr(admin, d, offerId);
+  const { error: dErr } = await admin.from('drafts').update({ status: 'CREATED_INACTIVE', allegro_offer_id: offerId, last_error: gpsrIssue }).eq('id', d.id);
+  if (dErr) throw new Error(`drafts update: ${dErr.message}`);
+  await admin.from('allegro_operations').update({ status: 'confirmed', allegro_offer_id: offerId, error: null, updated_at: new Date().toISOString() }).eq('id', op.id);
   await admin.from('work_events').insert({ allegro_account_id: d.allegro_account_id, draft_id: d.id, kind: 'offer_created' });
+}
+
+/**
+ * Kontrola po stronie serwera tuż przed wysłaniem: treść zgodna z zasadami oraz marża i zarobek ≥ progu dla ceny szkicu.
+ * Prowizję pobieramy z Allegro na nowo (migawkę w szkicu zapisuje przeglądarka). Zwraca powód odmowy albo null.
+ */
+async function publishBlocker(admin: Admin, d: Draft): Promise<string | null> {
+  const issues = validateOfferContent(d.content, { brand: typeof d.source_data?.brand === 'string' ? d.source_data.brand : null });
+  if (issues.length) return `Opis nie spełnia zasad oferty: ${issues.map((i) => i.message).join('; ')}`;
+  const input = d.calculation?.input;
+  const price = Number(d.price_gross);
+  if (!input || d.purchase_gross == null || Math.abs(input.saleGross - price) > 0.005 || Math.abs(input.purchaseGross - Number(d.purchase_gross)) > 0.005
+    || input.categoryId !== d.category_id) {
+    return 'Kalkulacja nie odpowiada cenie, kosztowi zakupu lub kategorii szkicu — zapisz szkic ponownie i zaakceptuj.';
+  }
+  const { data: settings } = await admin.from('pricing_settings').select('delivery_fee_gross, thresholds').maybeSingle();
+  const thresholds = (settings?.thresholds as MarginThreshold[] | undefined) ?? DEFAULT_THRESHOLDS;
+  const commissionGross = await commissionPreview(d.allegro_account_id, d.category_id, price);
+  if (Math.abs(commissionGross - input.commissionGross) > 0.005) {
+    return `Prowizja Allegro zmieniła się (${input.commissionGross.toFixed(2)} → ${commissionGross.toFixed(2)} zł) — zapisz szkic ponownie i zaakceptuj.`;
+  }
+  const r = calculate({ saleGross: price, purchaseGross: Number(d.purchase_gross), commissionGross, deliveryFeeGross: Number(settings?.delivery_fee_gross ?? 0) });
+  if (!meetsThreshold(price, r, thresholds)) {
+    return `Marża ${formatPct(r.marginPct)} i zarobek ${r.profitNet.toFixed(2)} zł nie spełniają progu ${requiredMargin(price, thresholds)}% i minimum ${MIN_PROFIT_NET} zł — popraw cenę.`;
+  }
+  return null;
 }
 
 /** Szuka oferty utworzonej wcześniej z tego szkicu (pole external.id). */
@@ -73,16 +154,21 @@ async function buildRequest(admin: Admin, d: Draft) {
     productSet: [{
       product: { name: d.title, category: { id: d.category_id }, parameters: productParams, images: urls },
       quantity: { value: 1 },
-      responsiblePerson: { id: def.responsible_person },
-      responsibleProducer: { type: 'ID', id: def.responsible_producer },
-      // shortcut: informacja o bezpieczeństwie jako „brak”; dane GPSR z ustawień konta dodamy w etapie ustawień domyślnych.
-      safetyInformation: { type: 'NO_SAFETY_INFORMATION' },
+      ...gpsrFields(def),
     }],
     category: { id: d.category_id },
     parameters: offerParams,
     sellingMode: { format: 'BUY_NOW', price: { amount: Number(d.price_gross).toFixed(2), currency: 'PLN' } },
-    stock: { available: d.stock || 1, unit: 'UNIT' },
-    publication: { status: 'INACTIVE' },
+    // Liczba sztuk z ustawień konta (kreator jej nie edytuje); oferta do wyczerpania przedmiotów, bez wznawiania.
+    stock: { available: Number(def.stock) || d.stock || 1, unit: 'UNIT' },
+    publication: { status: 'INACTIVE', duration: null, republish: false },
+    ...(def.invoice ? { payments: { invoice: def.invoice } } : {}),
+    ...(def.tax_subject || def.tax_rate_cz ? { taxSettings: {
+      ...(def.tax_subject ? { subject: def.tax_subject } : {}),
+      ...(def.tax_rate_cz ? { rates: [{ rate: def.tax_rate_cz, countryCode: 'CZ' }] } : {}),
+    } } : {}),
+    ...(def.wholesale_price_list ? { discounts: { wholesalePriceList: { id: def.wholesale_price_list } } } : {}),
+    ...(def.additional_services ? { additionalServices: { id: def.additional_services } } : {}),
     delivery: { shippingRates: { id: def.shipping_rates }, handlingTime: def.handling_time },
     afterSalesServices: {
       returnPolicy: { id: def.return_policy }, impliedWarranty: { id: def.implied_warranty },
@@ -118,24 +204,62 @@ export async function createOfferFromDraft(draftId: string): Promise<CreateResul
   await admin.from('allegro_operations').upsert({
     approval_id: approval.id, allegro_account_id: d.allegro_account_id, draft_id: d.id, kind: 'create_offer', idempotency_key: key,
   }, { onConflict: 'idempotency_key', ignoreDuplicates: true });
-  const { data: op } = await admin.from('allegro_operations').select('id, status, allegro_offer_id, attempts, response').eq('idempotency_key', key).single<Operation>();
+  const { data: op } = await admin.from('allegro_operations').select(OP_COLUMNS).eq('idempotency_key', key).single<Operation>();
   if (!op) throw new Error('allegro_operations: brak operacji');
-  if (op.status === 'confirmed' && op.allegro_offer_id) return { draftId, status: 'CREATED_INACTIVE', offerId: op.allegro_offer_id };
 
-  // Po przerwanym lub niepewnym wywołaniu najpierw sprawdzamy, czy oferta już powstała.
-  if (op.attempts > 0) {
+  // Numer oferty już znany (potwierdzona operacja, odpowiedź 202 albo wcześniejsza próba): odczyt zamiast drugiego POST.
+  const knownId = d.allegro_offer_id ?? op.allegro_offer_id;
+  if (knownId) {
     try {
-      const existing = await findExisting(d);
-      if (existing) { await markCreated(admin, d, op, existing.id, existing.status); return { draftId, status: 'CREATED_INACTIVE', offerId: existing.id }; }
+      const { data: offer } = await allegro<{ id: string; publication?: { status?: string } }>(d.allegro_account_id, `/sale/product-offers/${knownId}`);
+      await markCreated(admin, d, op, offer.id, offer.publication?.status ?? null);
+      return { draftId, status: 'CREATED_INACTIVE', offerId: offer.id };
     } catch (e) {
+      if (e instanceof AllegroError && e.status === 404) {
+        // Allegro potwierdza, że oferty nie ma: nowa oferta dopiero po ponownym zapisie i akceptacji szkicu (nowa operacja).
+        const msg = `Allegro nie ma oferty ${knownId} (nie powstała lub została usunięta). Sprawdź w Allegro, potem zapisz szkic i zaakceptuj ponownie.`;
+        await admin.from('drafts').update({ allegro_offer_id: null }).eq('id', d.id);
+        await failDraft(admin, d.id, op.status === 'confirmed' ? null : op, 'ERROR', msg);
+        return { draftId, status: 'ERROR', error: msg };
+      }
       const msg = e instanceof HttpError ? e.message : 'Nie udało się sprawdzić stanu w Allegro';
-      await failDraft(admin, d.id, op, 'UNCERTAIN', `${msg}. Ponów sprawdzenie później.`);
-      return { draftId, status: 'UNCERTAIN', error: msg };
+      await failDraft(admin, d.id, op.status === 'confirmed' ? null : op, 'UNCERTAIN', `Oferta ${knownId}: ${msg}. Ponów sprawdzenie później.`);
+      return { draftId, status: 'UNCERTAIN', offerId: knownId, error: msg };
     }
   }
 
+  // Inne wywołanie może właśnie wysyłać tę operację (dwie karty, podwójne kliknięcie, ponowienie z kolejki).
+  if (op.status === 'sent' && Date.now() - new Date(op.updated_at).getTime() < IN_FLIGHT_MS) {
+    return { draftId, status: 'CREATING', error: 'Publikacja już trwa — sprawdź stan za chwilę.' };
+  }
+
+  // Przed każdym POST sprawdzamy, czy oferta z tego szkicu już powstała (przerwane lub niepewne wcześniejsze wywołanie).
+  try {
+    const existing = await findExisting(d);
+    if (existing) { await markCreated(admin, d, op, existing.id, existing.status); return { draftId, status: 'CREATED_INACTIVE', offerId: existing.id }; }
+  } catch (e) {
+    const msg = e instanceof HttpError ? e.message : 'Nie udało się sprawdzić stanu w Allegro';
+    await failDraft(admin, d.id, op, 'UNCERTAIN', `${msg}. Ponów sprawdzenie później.`);
+    return { draftId, status: 'UNCERTAIN', error: msg };
+  }
+
+  let blocker: string | null;
+  try {
+    blocker = await publishBlocker(admin, d);
+  } catch (e) {
+    // Prowizja chwilowo niedostępna: szkic zostaje w obecnym stanie, ponowienie z kolejki sprawdzi go jeszcze raz.
+    return { draftId, status: d.status, error: `Nie udało się sprawdzić marży: ${e instanceof HttpError ? e.message : 'błąd Allegro'}` };
+  }
+  if (blocker) {
+    await failDraft(admin, d.id, op, 'ERROR', blocker);
+    return { draftId, status: 'ERROR', error: blocker };
+  }
+
+  // Atomowe przejęcie operacji: tylko jedno wywołanie z tą samą liczbą prób dochodzi do POST.
+  const { data: claimed } = await admin.from('allegro_operations').update({ status: 'sent', attempts: op.attempts + 1, updated_at: new Date().toISOString() })
+    .eq('id', op.id).eq('attempts', op.attempts).select('id');
+  if (!claimed?.length) return { draftId, status: 'CREATING', error: 'Publikacja już trwa — sprawdź stan za chwilę.' };
   await admin.from('drafts').update({ status: 'CREATING', last_error: null }).eq('id', d.id);
-  await admin.from('allegro_operations').update({ status: 'sent', attempts: op.attempts + 1, updated_at: new Date().toISOString() }).eq('id', op.id);
 
   let body;
   try {
@@ -151,9 +275,10 @@ export async function createOfferFromDraft(draftId: string): Promise<CreateResul
     const res = await allegro<{ id: string; publication?: { status?: string } }>(d.allegro_account_id, '/sale/product-offers', { method: 'POST', body });
     const offerId = res.data?.id ?? res.headers.get('location')?.match(/product-offers\/([^/]+)/)?.[1];
     if (!offerId) throw new AllegroError(502, 'Allegro nie zwróciło numeru oferty', 'NO_OFFER_ID');
+    // Numer zapisujemy od razu: gdy dalszy zapis się nie uda, ponowienie odczyta tę ofertę zamiast wysyłać drugi POST.
+    await admin.from('allegro_operations').update({ allegro_offer_id: offerId, ...(res.status === 202 ? { response: { status: 202, location: res.headers.get('location') } } : {}) }).eq('id', op.id);
     if (res.status === 202) {
       // Walidacja asynchroniczna: numer już nadany, potwierdzenie przy kolejnym sprawdzeniu stanu.
-      await admin.from('allegro_operations').update({ allegro_offer_id: offerId, response: { status: 202, location: res.headers.get('location') } }).eq('id', op.id);
       await admin.from('drafts').update({ allegro_offer_id: offerId }).eq('id', d.id);
       return { draftId, status: 'CREATING', offerId };
     }
@@ -173,11 +298,12 @@ export async function createOfferFromDraft(draftId: string): Promise<CreateResul
 /** Sprawdza wynik asynchronicznego utworzenia (202) i potwierdza ofertę, gdy Allegro zakończyło walidację. */
 export async function confirmPendingCreate(draftId: string): Promise<CreateResult> {
   const admin = supabaseAdmin();
-  const { data: d } = await admin.from('drafts').select('*').eq('id', draftId).single<Draft & { allegro_offer_id: string | null }>();
+  const { data: d } = await admin.from('drafts').select('*').eq('id', draftId).single<Draft>();
   if (!d) throw new HttpError(404, 'Nie znaleziono szkicu');
-  if (d.status === 'UNCERTAIN') return createOfferFromDraft(draftId);
-  if (d.status !== 'CREATING' || !d.allegro_offer_id) return { draftId, status: d.status };
-  const { data: op } = await admin.from('allegro_operations').select('id, status, allegro_offer_id, attempts, response')
+  // CREATING bez numeru oferty: wywołanie przerwało się przed odpowiedzią Allegro — uzgadniamy jak stan niepewny.
+  if (d.status === 'UNCERTAIN' || (d.status === 'CREATING' && !d.allegro_offer_id)) return createOfferFromDraft(draftId);
+  if (d.status !== 'CREATING') return { draftId, status: d.status };
+  const { data: op } = await admin.from('allegro_operations').select(OP_COLUMNS)
     .eq('draft_id', d.id).eq('kind', 'create_offer').order('created_at', { ascending: false }).limit(1).single<Operation>();
   if (!op) return { draftId, status: d.status };
   const location = (op.response as { location?: string } | null)?.location;

@@ -1,7 +1,8 @@
 'use client';
 // Formularz parametrów zbudowany z definicji kategorii Allegro (typy, słowniki, jednostki, wymagalność)
-// z podpowiedziami Claude potwierdzonymi fragmentem źródła. Wpisane wartości mają pierwszeństwo.
-import { useEffect, useMemo, useState } from 'react';
+// z podpowiedziami (Claude API albo plan ChatGPT przez lokalnego pomocnika) potwierdzonymi fragmentem źródła.
+// Po wczytaniu kategorii podpowiedź uruchamia się sama (raz na kategorię szkicu); wpisane wartości mają pierwszeństwo.
+import { useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,11 +11,12 @@ import { Missing, Pill } from '@/components/common';
 import type { AllegroParameter } from '@/lib/allegroClient';
 import { checkParam, missingRequired, type ParamValue } from '@/lib/allegroParams';
 import { api, ApiError } from '@/lib/clientApi';
+import { helperGenerate, useHelperStatus } from '@/components/chatgptHelper';
 import { factsToText, type ProductFacts } from '@/lib/offerContent';
 
 export function DynamicParameters({ aiEnabled, accountId, draftId, categoryId, facts, value, onChange, editable }: {
   aiEnabled: boolean; accountId: string; draftId: string | null; categoryId: string; facts: ProductFacts;
-  value: ParamValue[]; onChange: (v: ParamValue[]) => void; editable: boolean;
+  value: ParamValue[]; onChange: (v: SetStateAction<ParamValue[]>) => void; editable: boolean;
 }) {
   const [defs, setDefs] = useState<AllegroParameter[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -22,6 +24,16 @@ export function DynamicParameters({ aiEnabled, accountId, draftId, categoryId, f
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [rejected, setRejected] = useState<{ name: string; error: string }[]>([]);
   const [showOptional, setShowOptional] = useState(false);
+  const { status: helper } = useHelperStatus();
+  const localReady = helper.state === 'connected' && helper.planUsage;
+  const canSuggest = aiEnabled || localReady;
+  const autoDone = useRef<string | null>(null);
+  // Bieżąca kategoria (null po odmontowaniu) — wynik dla poprzedniej kategorii odrzucamy.
+  const currentCategory = useRef<string | null>(categoryId);
+  useEffect(() => {
+    currentCategory.current = categoryId;
+    return () => { currentCategory.current = null; };
+  }, [categoryId]);
 
   const fetchDefs = () =>
     api<{ parameters?: AllegroParameter[] }>(`/api/allegro/categories?account=${accountId}&id=${categoryId}&parameters=1`)
@@ -31,29 +43,60 @@ export function DynamicParameters({ aiEnabled, accountId, draftId, categoryId, f
   useEffect(() => { fetchDefs(); }, [accountId, categoryId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const byId = useMemo(() => new Map(value.map((v) => [v.id, v])), [value]);
-  const put = (v: ParamValue | null, id: string) => onChange([...value.filter((x) => x.id !== id), ...(v ? [v] : [])]);
+  const put = (v: ParamValue | null, id: string) => onChange((cur) => [...cur.filter((x) => x.id !== id), ...(v ? [v] : [])]);
 
   const missing = defs ? missingRequired(defs, value) : [];
   const required = defs?.filter((d) => d.required) ?? [];
   const optional = defs?.filter((d) => !d.required) ?? [];
 
-  async function suggest() {
+  async function suggest(auto = false) {
     if (!defs) return;
+    const startCategory = categoryId;
     setBusy(true);
     try {
       const filled = value.filter((v) => v.valuesIds?.length || v.values?.some((x) => x.trim())).map((v) => v.id);
-      const r = await api<{ suggestions: (ParamValue & { name: string })[]; rejected: { name: string; error: string }[] }>('/api/ai/suggest-parameters',
-        { json: { account: accountId, categoryId, facts: factsToText(facts), filledIds: filled, draftId } });
+      type R = { suggestions: (ParamValue & { name: string })[]; rejected: { name: string; error: string }[] };
+      const base = { account: accountId, categoryId, facts: factsToText(facts), filledIds: filled, draftId };
+      let r: R;
+      if (!aiEnabled && localReady) {
+        // Pomocnik lokalny: serwer przygotowuje zapytanie, pomocnik woła ChatGPT, serwer waliduje wynik.
+        const prep = await api<{ instructions: string; input: string; schema: unknown }>('/api/ai/suggest-parameters', { json: { ...base, mode: 'local_prepare' } });
+        r = await api<R>('/api/ai/suggest-parameters', { json: { ...base, mode: 'local_result', local: await helperGenerate(prep) } });
+      } else {
+        r = await api<R>('/api/ai/suggest-parameters', { json: base });
+      }
+      if (currentCategory.current !== startCategory) return; // kategoria zmieniła się w trakcie analizy
       const add = r.suggestions.filter((s) => !filled.includes(s.id)).map(({ name: _n, ...s }) => s); // eslint-disable-line @typescript-eslint/no-unused-vars
-      onChange([...value.filter((v) => !add.some((a) => a.id === v.id)), ...add]);
+      // Scalamy z najnowszym stanem: pola wypełnione przez pracownika w trakcie analizy (10–30 s) zostają.
+      onChange((cur) => {
+        const has = new Set(cur.filter((v) => v.valuesIds?.length || v.values?.some((x) => x.trim())).map((v) => v.id));
+        const fresh = add.filter((a) => !has.has(a.id));
+        return [...cur.filter((v) => !fresh.some((a) => a.id === v.id)), ...fresh];
+      });
       setRejected(r.rejected);
-      toast.success(`Uzupełniono ${add.length} parametrów — sprawdź je i zweryfikuj źródła`);
+      if (add.length || !auto) toast.success(`Uzupełniono ${add.length} parametrów — sprawdź je i zweryfikuj źródła`);
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : 'Podpowiedź parametrów nie powiodła się');
     } finally {
       setBusy(false);
     }
   }
+
+  // Automatyczna podpowiedź raz na kategorię szkicu, gdy są dane produktu i dostępny silnik AI. Po ponownym otwarciu
+  // szkicu nie uruchamia się, jeśli są już wartości od AI albo próba była zapisana w tej przeglądarce (limit planu ChatGPT).
+  const hasFacts = factsToText(facts).length >= 20;
+  useEffect(() => {
+    if (!defs?.length || !editable || !canSuggest || !hasFacts || autoDone.current === categoryId) return;
+    autoDone.current = categoryId;
+    if (value.some((v) => v.origin === 'ai' && defs.some((d) => d.id === v.id))) return;
+    const key = draftId ? `params-auto:${draftId}:${categoryId}` : null;
+    try {
+      if (key && localStorage.getItem(key)) return;
+      if (key) localStorage.setItem(key, new Date().toISOString());
+    } catch { /* brak localStorage — zostaje ograniczenie w pamięci */ }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- jednorazowe wywołanie zewnętrznego AI po wczytaniu kategorii
+    suggest(true);
+  }, [defs, editable, canSuggest, hasFacts, categoryId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const field = (d: AllegroParameter) => {
     const v = byId.get(d.id);
@@ -69,7 +112,7 @@ export function DynamicParameters({ aiEnabled, accountId, draftId, categoryId, f
       <div key={d.id}>
         <Label htmlFor={id} className="flex items-center gap-1.5">
           {d.name}{d.unit && <span className="text-muted-foreground">({d.unit})</span>}{d.required && <span className="text-bad" aria-label="wymagane">*</span>}
-          {v?.origin === 'ai' && <Pill tone="info" className="ml-1">Claude</Pill>}
+          {v?.origin === 'ai' && <Pill tone="info" className="ml-1">AI</Pill>}
         </Label>
         {d.type === 'dictionary' ? (
           <select id={id} disabled={!editable} value={v?.valuesIds?.[0] ?? ''} aria-invalid={!!err}
@@ -92,7 +135,7 @@ export function DynamicParameters({ aiEnabled, accountId, draftId, categoryId, f
     <section className="space-y-3 rounded-xl border bg-background p-4" aria-labelledby="par-h">
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="par-h" className="mr-auto font-medium">4. Parametry</h2>
-        {aiEnabled && <Button size="sm" variant="outline" onClick={suggest} disabled={!editable || busy || !defs}>{busy ? 'Analiza…' : 'Podpowiedz parametry'}</Button>}
+        {canSuggest && <Button size="sm" variant="outline" onClick={() => suggest()} disabled={!editable || busy || !defs}>{busy ? 'Analiza…' : 'Podpowiedz parametry'}</Button>}
       </div>
       {error && <p role="alert" className="text-sm text-bad">{error} <Button size="xs" variant="link" onClick={load}>Ponów</Button></p>}
       {!defs && !error && <p className="text-sm text-muted-foreground">Wczytywanie wymagań kategorii…</p>}

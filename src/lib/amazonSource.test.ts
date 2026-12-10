@@ -36,5 +36,10 @@ describe('parser karty produktu', () => {
       images: ['https://m.media-amazon.com/images/I/81a.jpg', 'https://m.media-amazon.com/images/I/81b.jpg'], readAt: 'T',
     });
   });
+  it('pomija kod skryptów w komórkach parametrów', () => {
+    const html = '<span id="productTitle">Czepek</span><div id="productOverview_feature_div"><table><tr><td>Kolor</td><td><script>(function(f){var x=1;})()</script>Niebieski</td></tr></table>';
+    expect(parseAmazonHtml(html, normalizeAmazonUrl('https://www.amazon.pl/dp/B0ABCDEFGH')!)!.specs).toEqual([{ name: 'Kolor', value: 'Niebieski' }]);
+  });
+
   it('brak tytułu → null', () => expect(parseAmazonHtml('<html></html>', normalizeAmazonUrl('https://www.amazon.pl/dp/B0ABCDEFGH')!)).toBeNull());
 });

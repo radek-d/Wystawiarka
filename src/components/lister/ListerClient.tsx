@@ -12,7 +12,7 @@ import type { ParamValue } from '@/lib/allegroParams';
 import { saveDraft, type SaveDraftInput } from '@/app/(app)/lister/actions';
 import { SourcePanel, type SourceState } from './SourcePanel';
 import { ImageWorkbench } from './ImageWorkbench';
-import { SectionEditor } from './SectionEditor';
+import { SectionEditor, type ChatgptState } from './SectionEditor';
 import { CategoryPicker, type PickedCategory } from './CategoryPicker';
 import { DynamicParameters } from './DynamicParameters';
 import { LiveMarginPanel } from './LiveMarginPanel';
@@ -28,7 +28,7 @@ export type DraftRecord = {
 
 const EDITABLE = ['DRAFT', 'PENDING_APPROVAL', 'NEEDS_FIX', 'ERROR'];
 
-export function ListerClient({ account, draft, viewAccountId, aiEnabled }: { account: Account; draft: DraftRecord | null; viewAccountId: string | null; aiEnabled: boolean }) {
+export function ListerClient({ account, draft, viewAccountId, aiEnabled, chatgpt }: { account: Account; draft: DraftRecord | null; viewAccountId: string | null; aiEnabled: boolean; chatgpt: ChatgptState }) {
   const router = useRouter();
   const [draftId, setDraftId] = useState<string | null>(draft?.id ?? null);
   const [status, setStatus] = useState(draft?.status ?? null);
@@ -123,7 +123,7 @@ export function ListerClient({ account, draft, viewAccountId, aiEnabled }: { acc
 
         <main className="order-2 min-w-0 space-y-4">
           <SourcePanel value={source} onChange={mark(setSource)} editable={editable} draftId={draftId} />
-          <SectionEditor aiEnabled={aiEnabled} facts={facts} draftId={draftId} content={content} onChange={mark(setContent)} editable={editable} />
+          <SectionEditor aiEnabled={aiEnabled} chatgpt={chatgpt} facts={facts} draftId={draftId} content={content} onChange={mark(setContent)} editable={editable} />
           <CategoryPicker accountId={account.id} draftId={draftId} title={content?.title || source.facts.title || ''} facts={facts}
             value={category} onChange={mark(setCategory)} editable={editable} />
           {category?.confirmed && (

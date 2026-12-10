@@ -48,12 +48,16 @@ export async function updateMember(userId: string, role: string, accounts: strin
     const sb = await supabaseServer();
     const { error: e1 } = await sb.from('team_memberships').update({ role: r }).eq('user_id', userId);
     if (e1) throw new Error('Nie zapisano roli');
-    const { error: e2 } = await sb.from('account_access').delete().eq('user_id', userId);
-    if (e2) throw new Error('Nie zapisano dostępu');
+    // Najpierw dodajemy nowe dostępy, potem usuwamy zbędne — błąd nie zostawi osoby bez żadnego konta.
     if (accounts.length) {
-      const { error: e3 } = await sb.from('account_access').insert(accounts.map((a) => ({ user_id: userId, allegro_account_id: a })));
+      const { error: e3 } = await sb.from('account_access')
+        .upsert(accounts.map((a) => ({ user_id: userId, allegro_account_id: a })), { ignoreDuplicates: true });
       if (e3) throw new Error('Nie zapisano dostępu');
     }
+    let del = sb.from('account_access').delete().eq('user_id', userId);
+    if (accounts.length) del = del.not('allegro_account_id', 'in', `(${accounts.join(',')})`);
+    const { error: e2 } = await del;
+    if (e2) throw new Error('Nie zapisano dostępu');
     revalidatePath('/settings/team');
     return { ok: true, message: 'Zapisano zmiany' };
   } catch (e) {

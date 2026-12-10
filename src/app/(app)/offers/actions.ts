@@ -1,0 +1,275 @@
+'use server';
+// Usunięcie oferty z rejestru z właściwą operacją w Allegro, zależnie od jej aktualnego stanu:
+// nieaktywna → usunięcie w Allegro, aktywna → zakończenie, zakończona → tylko zdjęcie z rejestru (archiwum).
+import { randomUUID } from 'node:crypto';
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
+import { allegro, AllegroError, commissionPreview } from '@/lib/allegroClient';
+import { normalizeAmazonUrl } from '@/lib/amazonSource';
+import { calculate, formatPct, meetsThreshold, MIN_PROFIT_NET, requiredMargin } from '@/lib/pricingCalculator';
+import { pricingSettings } from '@/lib/pricingServer';
+import { ConfigError, HttpError, requireSession, supabaseAdmin } from '@/lib/supabase';
+
+export type RemoveResult = { ok: boolean; message?: string; error?: string; status?: string | null };
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Akcja, jaką wykona usunięcie dla danego stanu oferty w Allegro. */
+function removalAction(status: string | null): 'delete' | 'end' | 'archive' {
+  if (status === 'INACTIVE') return 'delete';
+  if (status === 'ACTIVE' || status === 'ACTIVATING') return 'end';
+  return 'archive';
+}
+
+export async function removeOffer(id: string, expectedStatus: string | null, legacyConsent = false): Promise<RemoveResult> {
+  try {
+    const offerRowId = z.uuid().parse(id);
+    const admin = supabaseAdmin();
+    const { data: row } = await admin.from('offers').select('id, allegro_account_id, allegro_offer_id, status, title, draft_id').eq('id', offerRowId).maybeSingle();
+    if (!row) return { ok: false, error: 'Nie znaleziono oferty' };
+    // Usuwanie i kończenie ofert: tylko szefostwo i administrator z dostępem do konta oferty.
+    const s = await requireSession({ accountId: row.allegro_account_id, fullAccess: true });
+    // Stara oferta spoza Wystawiarki: żadnej zmiany w Allegro bez osobnej, wyraźnej zgody użytkownika.
+    if (!row.draft_id && !legacyConsent) return { ok: false, error: 'To stara oferta spoza Wystawiarki — zaznacz zgodę na jej zmianę w Allegro.' };
+
+    // Ponowna walidacja: decyzja dotyczyła stanu widzianego w panelu; jeśli Allegro pokazuje inny, prosimy o ponowne potwierdzenie.
+    const path = `/sale/product-offers/${row.allegro_offer_id}`;
+    let status: string | null = null;
+    try {
+      const { data } = await allegro<{ publication?: { status?: string } }>(row.allegro_account_id, path);
+      status = data.publication?.status ?? null;
+    } catch (e) {
+      if (!(e instanceof AllegroError && e.status === 404)) throw e;
+      status = 'NOT_FOUND';
+    }
+    if (status !== 'NOT_FOUND' && status !== expectedStatus) {
+      await admin.from('offers').update({ status, updated_at: new Date().toISOString() }).eq('id', row.id);
+      revalidatePath('/offers');
+      return { ok: false, status, error: `Stan oferty w Allegro zmienił się (${status ?? 'brak'}). Sprawdź i potwierdź ponownie.` };
+    }
+
+    const action = status === 'NOT_FOUND' ? 'archive' : removalAction(status);
+    const { data: approval, error: apErr } = await admin.from('approvals').insert({
+      subject_type: 'offer_remove', subject_id: row.id, allegro_account_id: row.allegro_account_id, approved_by: s.userId,
+      scope: { allegro_offer_id: row.allegro_offer_id, status_before: status, action, legacy_offer: !row.draft_id, legacy_consent: legacyConsent },
+    }).select('id').single();
+    if (apErr || !approval) return { ok: false, error: 'Nie udało się zapisać decyzji — nic nie wysłano do Allegro. Spróbuj ponownie.' };
+
+    if (action !== 'archive') {
+      const kind = action === 'delete' ? 'delete_offer' : 'end_offer';
+      const { data: op, error: opErr } = await admin.from('allegro_operations').insert({
+        approval_id: approval.id, allegro_account_id: row.allegro_account_id, kind, status: 'sent', attempts: 1,
+        idempotency_key: `${kind}:${row.allegro_offer_id}:${approval.id}`, allegro_offer_id: row.allegro_offer_id,
+      }).select('id').single();
+      if (opErr || !op) return { ok: false, error: 'Nie udało się zapisać operacji — nic nie wysłano do Allegro. Spróbuj ponownie.' };
+      const setOp = (opStatus: string, error?: string) =>
+        admin.from('allegro_operations').update({ status: opStatus, error: error ?? null, updated_at: new Date().toISOString() }).eq('id', op.id);
+      // Po wysłaniu zmiany do Allegro błąd odczytu wyniku nie znaczy, że operacja się nie udała.
+      let sent = false;
+      try {
+        if (action === 'delete') {
+          try {
+            await allegro(row.allegro_account_id, `/sale/offers/${row.allegro_offer_id}`, { method: 'DELETE' });
+          } catch (e) {
+            // 404: oferty już nie ma (np. ponowienie po utraconej odpowiedzi) — cel osiągnięty.
+            if (!(e instanceof AllegroError && e.status === 404)) throw e;
+          }
+          sent = true;
+        } else {
+          const cmd = randomUUID();
+          await allegro(row.allegro_account_id, `/sale/offer-publication-commands/${cmd}`, {
+            method: 'PUT',
+            body: { offerCriteria: [{ type: 'CONTAINS_OFFERS', offers: [{ id: row.allegro_offer_id }] }], publication: { action: 'END' } },
+          });
+          sent = true;
+          // Komenda jest asynchroniczna: czekamy krótko na wynik zadania dla tej oferty.
+          let result: string | undefined;
+          for (let i = 0; i < 6 && (!result || result === 'NEW'); i++) {
+            await sleep(1000);
+            const { data } = await allegro<{ tasks: { result?: string; message?: string }[] }>(row.allegro_account_id, `/sale/offer-publication-commands/${cmd}/tasks`);
+            result = data.tasks?.[0]?.result;
+            if (result === 'FAIL') {
+              const msg = data.tasks[0].message || 'Allegro nie zakończyło oferty';
+              await setOp('failed', msg);
+              return { ok: false, error: msg };
+            }
+          }
+          if (result !== 'SUCCESS') {
+            await setOp('uncertain');
+            return { ok: false, error: 'Allegro jeszcze przetwarza zakończenie oferty. Sprawdź jej stan za chwilę i ponów, jeśli nadal jest aktywna.' };
+          }
+        }
+        await setOp('confirmed');
+      } catch (e) {
+        const msg = e instanceof HttpError ? e.message : 'Brak odpowiedzi z Allegro';
+        // Odrzucenie przed wykonaniem (4xx) to porażka; brak odpowiedzi lub błąd po wysłaniu — wynik nieznany.
+        const failed = !sent && !(e instanceof AllegroError && e.status >= 500);
+        await setOp(failed ? 'failed' : 'uncertain', msg);
+        return { ok: false, error: failed ? msg : `${msg}. Nie wiadomo, czy Allegro wykonało operację — sprawdź ofertę w Allegro przed ponowieniem.` };
+      }
+    }
+
+    const finalStatus = action === 'delete' || status === 'NOT_FOUND' ? 'DELETED' : action === 'end' ? 'ENDED' : status;
+    await admin.from('offers').update({ archived_at: new Date().toISOString(), status: finalStatus, updated_at: new Date().toISOString() }).eq('id', row.id);
+    revalidatePath('/offers');
+    revalidatePath('/');
+    return {
+      ok: true,
+      message: action === 'delete' ? `Usunięto ofertę ${row.allegro_offer_id} w Allegro` : action === 'end' ? `Zakończono ofertę ${row.allegro_offer_id} w Allegro` : `Zdjęto ofertę ${row.allegro_offer_id} z rejestru`,
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof HttpError || e instanceof ConfigError ? e.message : 'Nieoczekiwany błąd' };
+  }
+}
+
+// ---------- Szybka edycja oferty z rejestru ----------
+// Oferty Wystawiarki: tytuł, cena i liczba sztuk trafiają do Allegro po potwierdzeniu (cenę może zmienić każdy z dostępem
+// do konta, tytuł i liczbę sztuk — szefostwo i administrator). Stary asortyment (bez szkicu): tylko link Amazon w Wystawiarce.
+
+export type OfferValues = { title: string; price: number; stock: number };
+export type EditLoad = { ok: boolean; error?: string; legacy?: boolean; amazonUrl?: string | null; values?: OfferValues; fullAccess?: boolean };
+/** Marża dla nowej ceny (do pokazania w oknie przed potwierdzeniem). */
+export type PriceMargin = {
+  priceGross: number; purchaseGross: number; commissionGross: number; profitNet: number; marginPct: number | null;
+  requiredMarginPct: number; minProfitNet: number; meetsThreshold: boolean;
+};
+/** belowThreshold: cena poniżej progu marży — ponów z acceptBelowThreshold: true po świadomym potwierdzeniu. */
+export type EditResult = { ok: boolean; message?: string; error?: string; current?: OfferValues; margin?: PriceMargin; belowThreshold?: boolean };
+
+type AllegroOffer = { name?: string; sellingMode?: { price?: { amount?: string } }; stock?: { available?: number } };
+const readValues = (o: AllegroOffer): OfferValues => ({ title: o.name ?? '', price: Number(o.sellingMode?.price?.amount ?? 0), stock: o.stock?.available ?? 0 });
+const sameValues = (a: OfferValues, b: OfferValues) => a.title === b.title && Math.abs(a.price - b.price) < 0.005 && a.stock === b.stock;
+
+async function editableRow(id: string) {
+  const { data: row } = await supabaseAdmin().from('offers').select('id, allegro_account_id, allegro_offer_id, draft_id, amazon_url').eq('id', z.uuid().parse(id)).maybeSingle();
+  if (!row) throw new HttpError(404, 'Nie znaleziono oferty');
+  return row;
+}
+
+export async function loadOfferForEdit(id: string): Promise<EditLoad> {
+  try {
+    const row = await editableRow(id);
+    const s = await requireSession({ accountId: row.allegro_account_id });
+    if (!row.draft_id) return { ok: true, legacy: true, amazonUrl: row.amazon_url };
+    const { data } = await allegro<AllegroOffer>(row.allegro_account_id, `/sale/product-offers/${row.allegro_offer_id}`);
+    return { ok: true, legacy: false, amazonUrl: row.amazon_url, values: readValues(data), fullAccess: s.fullAccess };
+  } catch (e) {
+    return { ok: false, error: e instanceof HttpError || e instanceof ConfigError ? e.message : 'Nie udało się wczytać oferty' };
+  }
+}
+
+const EditInput = z.object({
+  amazonUrl: z.string().max(500).nullable(),
+  values: z.object({ title: z.string().trim().min(1).max(75), price: z.number().positive().max(1_000_000), stock: z.number().int().min(0).max(100_000) }).optional(),
+  expected: z.object({ title: z.string(), price: z.number(), stock: z.number().int() }).optional(),
+  acceptBelowThreshold: z.boolean().optional(),
+});
+
+export async function editOffer(id: string, raw: z.input<typeof EditInput>): Promise<EditResult> {
+  try {
+    const input = EditInput.parse(raw);
+    const row = await editableRow(id);
+    const s = await requireSession({ accountId: row.allegro_account_id });
+    const admin = supabaseAdmin();
+    const done: string[] = [];
+
+    // Link Amazon: zmiana tylko w Wystawiarce (nic nie idzie do Allegro), także dla starego asortymentu.
+    let amazonUrl: string | null = null;
+    if (input.amazonUrl?.trim()) {
+      const link = normalizeAmazonUrl(input.amazonUrl);
+      if (!link) return { ok: false, error: 'Nieprawidłowy link Amazon — wklej link do karty produktu (z /dp/ i ASIN).' };
+      amazonUrl = link.url;
+    }
+    if (amazonUrl !== row.amazon_url) {
+      const { error } = await admin.from('offers').update({ amazon_url: amazonUrl, updated_at: new Date().toISOString() }).eq('id', row.id);
+      if (error) return { ok: false, error: 'Nie udało się zapisać linku Amazon' };
+      done.push(amazonUrl ? 'link Amazon' : 'usunięto link Amazon');
+    }
+
+    if (input.values && input.expected && !sameValues(input.values, input.expected)) {
+      // Stary asortyment: żadnych zmian w Allegro z rejestru (decyzja Tomka z 10.12.2026).
+      if (!row.draft_id) return { ok: false, error: 'To stara oferta spoza Wystawiarki — w rejestrze można zmienić tylko link Amazon.' };
+      const v = input.values, exp = input.expected;
+      if ((v.title !== exp.title || v.stock !== exp.stock) && !s.fullAccess) {
+        return { ok: false, error: 'Tytuł i liczbę sztuk zmienia szefostwo lub administrator. Możesz zmienić cenę.' };
+      }
+
+      // Ponowna walidacja: zmiana dotyczy wartości widzianych w oknie; jeśli Allegro ma inne, prosimy o ponowne potwierdzenie.
+      const path = `/sale/product-offers/${row.allegro_offer_id}`;
+      const current = readValues((await allegro<AllegroOffer>(row.allegro_account_id, path)).data);
+      if (!sameValues(current, exp)) return { ok: false, current, error: 'Oferta w Allegro zmieniła się od otwarcia okna. Sprawdź aktualne wartości i potwierdź ponownie.' };
+
+      const priceChanged = Math.abs(v.price - exp.price) >= 0.005;
+      // Marża dla nowej ceny (ten sam kalkulator i prowizja z Allegro co w kreatorze), gdy szkic ma koszt zakupu i kategorię.
+      let margin: PriceMargin | undefined;
+      if (priceChanged) {
+        const { data: draft } = await admin.from('drafts').select('purchase_gross, category_id').eq('id', row.draft_id).maybeSingle();
+        if (draft?.purchase_gross != null && draft.category_id) {
+          const { thresholds, deliveryFeeGross } = await pricingSettings();
+          const purchaseGross = Number(draft.purchase_gross);
+          const commissionGross = await commissionPreview(row.allegro_account_id, draft.category_id, v.price);
+          const r = calculate({ saleGross: v.price, purchaseGross, commissionGross, deliveryFeeGross });
+          margin = {
+            priceGross: v.price, purchaseGross, commissionGross, profitNet: r.profitNet, marginPct: r.marginPct,
+            requiredMarginPct: requiredMargin(v.price, thresholds), minProfitNet: MIN_PROFIT_NET, meetsThreshold: meetsThreshold(v.price, r, thresholds),
+          };
+          if (!margin.meetsThreshold && !input.acceptBelowThreshold) {
+            return {
+              ok: false, margin, belowThreshold: true,
+              error: `Cena ${v.price.toFixed(2)} zł daje marżę ${formatPct(r.marginPct)} i zarobek ${r.profitNet.toFixed(2)} zł — poniżej progu ${margin.requiredMarginPct}% lub minimum ${MIN_PROFIT_NET} zł. Potwierdź świadomie albo zmień cenę.`,
+            };
+          }
+        }
+      }
+
+      const body: Record<string, unknown> = {};
+      if (v.title !== exp.title) body.name = v.title;
+      if (priceChanged) body.sellingMode = { price: { amount: v.price.toFixed(2), currency: 'PLN' } };
+      if (v.stock !== exp.stock) body.stock = { available: v.stock, unit: 'UNIT' };
+
+      const { data: approval, error: apErr } = await admin.from('approvals').insert({
+        subject_type: 'offer_edit', subject_id: row.id, allegro_account_id: row.allegro_account_id, approved_by: s.userId,
+        scope: { allegro_offer_id: row.allegro_offer_id, before: exp, after: v, margin: margin ?? null, accept_below_threshold: !!input.acceptBelowThreshold },
+      }).select('id').single();
+      if (apErr || !approval) return { ok: false, error: 'Nie udało się zapisać decyzji — nic nie wysłano do Allegro. Spróbuj ponownie.' };
+      const { data: op, error: opErr } = await admin.from('allegro_operations').insert({
+        approval_id: approval.id, allegro_account_id: row.allegro_account_id, draft_id: row.draft_id, kind: 'edit_offer', status: 'sent', attempts: 1,
+        idempotency_key: `edit_offer:${row.allegro_offer_id}:${approval.id}`, allegro_offer_id: row.allegro_offer_id, request: body,
+      }).select('id').single();
+      if (opErr || !op) return { ok: false, error: 'Nie udało się zapisać operacji — nic nie wysłano do Allegro. Spróbuj ponownie.' };
+      // Po wysłaniu PATCH błąd odczytu potwierdzającego nie znaczy, że zmiana się nie udała.
+      let sent = false;
+      try {
+        await allegro(row.allegro_account_id, path, { method: 'PATCH', body });
+        sent = true;
+        // Potwierdzenie wyniku: odczyt oferty po zmianie (Allegro może przetwarzać zmianę asynchronicznie).
+        let after = current;
+        for (let i = 0; i < 4; i++) {
+          after = readValues((await allegro<AllegroOffer>(row.allegro_account_id, path)).data);
+          if (sameValues(after, v)) break;
+          await sleep(1000);
+        }
+        const confirmed = sameValues(after, v);
+        await admin.from('allegro_operations').update({ status: confirmed ? 'confirmed' : 'uncertain', response: after, updated_at: new Date().toISOString() }).eq('id', op.id);
+        await admin.from('offers').update({ title: after.title, price_gross: after.price, updated_at: new Date().toISOString() }).eq('id', row.id);
+        if (!confirmed) {
+          revalidatePath('/offers');
+          return { ok: false, current: after, margin, error: 'Allegro przyjęło zmianę, ale jeszcze jej nie pokazuje. Sprawdź ofertę za chwilę.' };
+        }
+        done.push('zmiany w Allegro');
+      } catch (e) {
+        const msg = e instanceof HttpError ? e.message : 'Brak odpowiedzi z Allegro';
+        // Odrzucenie przed wykonaniem (4xx) to porażka; brak odpowiedzi lub błąd po wysłaniu — wynik nieznany.
+        const failed = !sent && !(e instanceof AllegroError && e.status >= 500);
+        await admin.from('allegro_operations').update({ status: failed ? 'failed' : 'uncertain', error: msg, updated_at: new Date().toISOString() }).eq('id', op.id);
+        return { ok: false, error: failed ? msg : `${msg}. Nie wiadomo, czy Allegro zapisało zmianę — sprawdź ofertę w Allegro przed ponowieniem.` };
+      }
+    }
+
+    revalidatePath('/offers');
+    return done.length ? { ok: true, message: `Zapisano: ${done.join(', ')}` } : { ok: false, error: 'Brak zmian do zapisania' };
+  } catch (e) {
+    if (e instanceof z.ZodError) return { ok: false, error: 'Sprawdź pola: tytuł do 75 znaków, cena większa od zera, liczba sztuk całkowita.' };
+    return { ok: false, error: e instanceof HttpError || e instanceof ConfigError ? e.message : 'Nieoczekiwany błąd' };
+  }
+}

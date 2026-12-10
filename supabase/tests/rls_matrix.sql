@@ -50,15 +50,19 @@ do $$ begin
   insert into _results values ('employee_cannot_self_approve', false, 'update passed');
 exception when others then insert into _results values ('employee_cannot_self_approve', true, sqlerrm);
 end $$;
--- 5. Pracownica nie może usunąć szkicu (brak polityki usuwania dla employee).
+-- 5. Pracownica nie usuwa cudzego szkicu (usuwa tylko własne bez oferty w Allegro).
+select pg_temp.login('00000000-0000-0000-0000-0000000000a1');
+insert into public.drafts (id, allegro_account_id, title, status)
+  select '00000000-0000-0000-0000-0000000000d2', id, 'CUDZY', 'DRAFT' from public.allegro_accounts where code = 'tomify';
+select pg_temp.login('00000000-0000-0000-0000-0000000000a3');
 do $$ declare n int; begin
-  delete from public.drafts where id = '00000000-0000-0000-0000-0000000000d1';
+  delete from public.drafts where id = '00000000-0000-0000-0000-0000000000d2';
   get diagnostics n = row_count;
-  insert into _results values ('employee_cannot_delete', n = 0, n || ' rows');
+  insert into _results values ('employee_cannot_delete_others_draft', n = 0, n || ' rows');
 end $$;
 -- 6. Akceptacja bez przeglądu zdjęć jest odrzucana.
 update public.drafts set status = 'PENDING_APPROVAL', content = '{}', category_id = '1', category_confirmed = true,
-  calculation = '{}', purchase_gross = 10, price_gross = 99.99 where id = '00000000-0000-0000-0000-0000000000d1';
+  calculation = '{"input":{"saleGross":99.99,"purchaseGross":10,"categoryId":"1"}}', purchase_gross = 10, price_gross = 99.99 where id = '00000000-0000-0000-0000-0000000000d1';
 do $$ declare u timestamptz; begin
   select updated_at into u from public.drafts where id = '00000000-0000-0000-0000-0000000000d1';
   perform public.approve_draft('00000000-0000-0000-0000-0000000000d1', u, 99.99);
@@ -66,10 +70,25 @@ do $$ declare u timestamptz; begin
 exception when others then insert into _results values ('approve_requires_image_review', sqlerrm like '%przegl%', sqlerrm);
 end $$;
 -- 7. Zdjęcie + przegląd, potem zmiana zestawu unieważnia przegląd.
-insert into public.draft_images (draft_id, position, storage_path, source) values ('00000000-0000-0000-0000-0000000000d1', 0, 'x/1.jpg', 'upload');
-select public.confirm_image_review('00000000-0000-0000-0000-0000000000d1');
+-- 6b. Ścieżka pliku spoza konta i szkicu jest odrzucana.
+do $$ begin
+  insert into public.draft_images (draft_id, position, storage_path, source)
+    values ('00000000-0000-0000-0000-0000000000d1', 0, current_setting('test.movimento') || '/inny/1.jpg', 'upload');
+  insert into _results values ('image_path_other_account_rejected', false, 'inserted');
+exception when others then insert into _results values ('image_path_other_account_rejected', true, sqlerrm);
+end $$;
+insert into public.draft_images (draft_id, position, storage_path, source)
+  select '00000000-0000-0000-0000-0000000000d1', 0, allegro_account_id || '/' || id || '/1.jpg', 'upload' from public.drafts where id = '00000000-0000-0000-0000-0000000000d1';
+-- 6c. Potwierdzenie przeglądu nieaktualnej wersji zestawu jest odrzucane.
+do $$ begin
+  perform public.confirm_image_review('00000000-0000-0000-0000-0000000000d1', -1);
+  insert into _results values ('review_rejects_stale_version', false, 'confirmed');
+exception when others then insert into _results values ('review_rejects_stale_version', sqlerrm like 'STALE%', sqlerrm);
+end $$;
+select public.confirm_image_review('00000000-0000-0000-0000-0000000000d1', (select image_set_version from public.drafts where id = '00000000-0000-0000-0000-0000000000d1'));
 insert into _results select 'review_valid_after_confirm', private.image_review_valid('00000000-0000-0000-0000-0000000000d1'), '';
-insert into public.draft_images (draft_id, position, storage_path, source) values ('00000000-0000-0000-0000-0000000000d1', 1, 'x/2.jpg', 'upload');
+insert into public.draft_images (draft_id, position, storage_path, source)
+  select '00000000-0000-0000-0000-0000000000d1', 1, allegro_account_id || '/' || id || '/2.jpg', 'upload' from public.drafts where id = '00000000-0000-0000-0000-0000000000d1';
 insert into _results select 'image_change_invalidates_review', not private.image_review_valid('00000000-0000-0000-0000-0000000000d1'), '';
 -- 7b. Inna osoba z dostępem do konta może zmienić kolejność zdjęć, ale nie autora zdjęcia.
 select pg_temp.login('00000000-0000-0000-0000-0000000000a1');
@@ -91,7 +110,16 @@ do $$ declare n int; begin
   insert into _results values ('outsider_cannot_touch_images', n = 0, n || ' rows');
 end $$;
 select pg_temp.login('00000000-0000-0000-0000-0000000000a3');
-select public.confirm_image_review('00000000-0000-0000-0000-0000000000d1');
+select public.confirm_image_review('00000000-0000-0000-0000-0000000000d1', (select image_set_version from public.drafts where id = '00000000-0000-0000-0000-0000000000d1'));
+-- 7d. Kalkulacja niezgodna z ceną szkicu blokuje akceptację.
+update public.drafts set calculation = '{"input":{"saleGross":9.99,"purchaseGross":10,"categoryId":"1"}}' where id = '00000000-0000-0000-0000-0000000000d1';
+do $$ declare u timestamptz; begin
+  select updated_at into u from public.drafts where id = '00000000-0000-0000-0000-0000000000d1';
+  perform public.approve_draft('00000000-0000-0000-0000-0000000000d1', u, 99.99);
+  insert into _results values ('approve_rejects_foreign_calculation', false, 'approved');
+exception when others then insert into _results values ('approve_rejects_foreign_calculation', sqlerrm like 'Kalkulacja%', sqlerrm);
+end $$;
+update public.drafts set calculation = '{"input":{"saleGross":99.99,"purchaseGross":10,"categoryId":"1"}}' where id = '00000000-0000-0000-0000-0000000000d1';
 -- 8. Nieaktualne dane (inna cena) są odrzucane.
 do $$ declare u timestamptz; begin
   select updated_at into u from public.drafts where id = '00000000-0000-0000-0000-0000000000d1';

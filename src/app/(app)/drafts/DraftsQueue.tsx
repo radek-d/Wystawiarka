@@ -7,13 +7,13 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { ConfirmDialog, DraftStatus, EmptyState, Pill } from '@/components/common';
 import { DRAFT_STATUS } from '@/lib/status';
 import { formatPct, formatPLN } from '@/lib/pricingCalculator';
-import { approveDrafts, checkAllegroState, returnForFix, type ItemResult } from './actions';
+import { approveDrafts, checkAllegroState, deleteDraft, returnForFix, type ItemResult } from './actions';
 
 export type QueueRow = {
   id: string; status: string; title: string | null; category: string | null; price: number | null;
   marginPct: number | null; meetsThreshold: boolean | null; requiredMarginPct: number | null;
   imageCount: number; reviewed: boolean; missing: string[]; offerId: string | null; lastError: string | null;
-  updatedAt: string; author: string; amazonUrl: string | null;
+  updatedAt: string; author: string; amazonUrl: string | null; canDelete: boolean;
 };
 
 const TABS = [
@@ -31,6 +31,7 @@ export function DraftsQueue({ rows, accountName }: { rows: QueueRow[]; accountNa
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [approving, setApproving] = useState<QueueRow[] | null>(null);
   const [returning, setReturning] = useState<QueueRow | null>(null);
+  const [deleting, setDeleting] = useState<QueueRow | null>(null);
   const [reason, setReason] = useState<keyof typeof REASONS>('images');
   const [results, setResults] = useState<Record<string, ItemResult>>({});
   const [pending, start] = useTransition();
@@ -89,7 +90,7 @@ export function DraftsQueue({ rows, accountName }: { rows: QueueRow[]; accountNa
                     <div className="flex flex-wrap gap-2 text-xs">
                       <span>{r.price != null ? formatPLN(r.price) : 'Brak ceny'}</span>
                       {r.marginPct != null && (
-                        <Pill tone={r.meetsThreshold ? 'ok' : 'bad'}>Marża {formatPct(r.marginPct)}{r.meetsThreshold === false && ` (próg ${r.requiredMarginPct}%)`}</Pill>
+                        <Pill tone={r.meetsThreshold ? 'ok' : 'bad'}>Marża {formatPct(r.marginPct)}{r.meetsThreshold === false && ` (próg ${r.requiredMarginPct}% i min. 10 zł zarobku)`}</Pill>
                       )}
                       <Pill tone={r.reviewed ? 'ok' : 'warn'}>{r.imageCount} zdj. · {r.reviewed ? 'przejrzane' : 'bez przeglądu'}</Pill>
                     </div>
@@ -115,6 +116,7 @@ export function DraftsQueue({ rows, accountName }: { rows: QueueRow[]; accountNa
                     {['DRAFT', 'NEEDS_FIX', 'ERROR'].includes(r.status) && (
                       <Link href={`/lister?draft=${r.id}`} className={buttonVariants({ size: 'sm', variant: 'outline' })}>Otwórz</Link>
                     )}
+                    {r.canDelete && <Button size="sm" variant="ghost" className="text-bad" onClick={() => setDeleting(r)}>Usuń</Button>}
                   </div>
                 </div>
               </li>
@@ -144,11 +146,22 @@ export function DraftsQueue({ rows, accountName }: { rows: QueueRow[]; accountNa
             <li key={r.id} className="rounded border p-2">
               <p className="font-medium">{r.title}</p>
               <p className="text-xs text-muted-foreground">{r.category} · {r.price != null && formatPLN(r.price)} · marża {formatPct(r.marginPct)} · {r.imageCount} zdj. (przejrzane)</p>
-              {r.meetsThreshold === false && <p className="text-xs text-bad">Marża poniżej progu {r.requiredMarginPct}%</p>}
+              {r.meetsThreshold === false && <p className="text-xs text-bad">Marża poniżej progu {r.requiredMarginPct}% lub zarobek na czysto poniżej 10 zł</p>}
             </li>
           ))}
         </ul>
       </ConfirmDialog>
+
+      <ConfirmDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)} title="Usunąć szkic?"
+        description={`${deleting?.title || 'Szkic bez tytułu'} · konto ${accountName}. Szkic i jego zdjęcia zostaną usunięte na stałe, bez możliwości przywrócenia.`}
+        confirmLabel="Usuń szkic" destructive
+        onConfirm={async () => {
+          const r = await deleteDraft(deleting!.id);
+          if (!r.ok) return r.error ?? 'Nie udało się usunąć szkicu';
+          toast.success('Usunięto szkic');
+          router.refresh();
+          return null;
+        }} />
 
       <ConfirmDialog open={!!returning} onOpenChange={(o) => !o && setReturning(null)} title="Zwróć szkic do poprawy"
         description={returning?.title ?? undefined} confirmLabel="Zwróć do poprawy" destructive

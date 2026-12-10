@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "src/app/api/cron/refresh-assortment/route.ts": {
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    }
+  },
+  "schedules": {
+    "refresh-assortment": {
+      "schedule": "*/5 * * * *",
+      "jitter": 1,
+      "timezone": "Europe/Warsaw",
+      "function": "api/cron/refresh-assortment"
+    }
+  }
+}

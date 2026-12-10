@@ -79,7 +79,11 @@ export async function requireSession(opts: { accountId?: string; fullAccess?: bo
 /** Odczyt i walidacja ciała żądania JSON. */
 export async function readJson<T extends z.ZodType>(req: Request, schema: T): Promise<z.infer<T>> {
   const parsed = schema.safeParse(await req.json().catch(() => undefined));
-  if (!parsed.success) throw new HttpError(400, 'Nieprawidłowe dane żądania', 'BAD_REQUEST');
+  if (!parsed.success) {
+    // Tylko ścieżki i kody błędów, bez wartości (mogą zawierać dane produktu).
+    console.warn('readJson 400', new URL(req.url).pathname, parsed.error.issues.map((i) => `${i.path.join('.')}:${i.code}`).join(', '));
+    throw new HttpError(400, 'Nieprawidłowe dane żądania', 'BAD_REQUEST');
+  }
   return parsed.data;
 }
 

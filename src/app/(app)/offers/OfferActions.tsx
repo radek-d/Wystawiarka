@@ -1,0 +1,170 @@
+'use client';
+// Import asortymentu konta z Allegro, szybka edycja oraz usunięcie oferty (z oknem potwierdzenia opisującym skutek w Allegro).
+import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
+import { Download } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/common';
+import { api, ApiError } from '@/lib/clientApi';
+import { editOffer, loadOfferForEdit, removeOffer, type EditLoad, type OfferValues, type PriceMargin } from './actions';
+
+export function ImportButton({ accountId, accountName }: { accountId: string; accountName: string }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button size="lg" variant="outline" disabled={busy} onClick={async () => {
+      setBusy(true);
+      try {
+        const r = await api<{ imported: number; total: number }>('/api/allegro/import', { json: { account: accountId } });
+        toast.success(`Zaimportowano ${r.imported} ofert z konta ${accountName}`);
+        router.refresh();
+      } catch (e) {
+        toast.error(e instanceof ApiError ? e.message : 'Nie udało się zaimportować asortymentu');
+      } finally {
+        setBusy(false);
+      }
+    }}>
+      <Download className="size-4" /> {busy ? 'Importowanie…' : `Importuj asortyment ${accountName}`}
+    </Button>
+  );
+}
+
+const EFFECT: Record<string, string> = {
+  INACTIVE: 'Oferta jest nieaktywna — zostanie usunięta w Allegro na stałe.',
+  ACTIVE: 'Oferta jest aktywna — zostanie zakończona w Allegro (kupujący przestaną ją widzieć).',
+  ACTIVATING: 'Oferta jest w trakcie aktywacji — zostanie zakończona w Allegro.',
+};
+
+export function RemoveOfferButton({ id, offerId, title, status, accountName, legacy }: { id: string; offerId: string; title: string; status: string | null; accountName: string; legacy: boolean }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [consent, setConsent] = useState(false);
+  const effect = EFFECT[status ?? ''] ?? 'Oferta jest już zakończona — w Allegro nic się nie zmieni.';
+  return (
+    <>
+      <Button size="sm" variant="ghost" className="text-bad" onClick={() => setOpen(true)}>Usuń</Button>
+      <ConfirmDialog open={open} onOpenChange={(o) => { setOpen(o); if (!o) setConsent(false); }} title="Usunąć ofertę?" destructive
+        description={`${title} · AL ${offerId} · konto ${accountName}`}
+        confirmLabel={status === 'INACTIVE' ? 'Usuń w Allegro' : status === 'ACTIVE' || status === 'ACTIVATING' ? 'Zakończ w Allegro' : 'Usuń z rejestru'}
+        onConfirm={async () => {
+          if (legacy && !consent) return 'Zaznacz zgodę na zmianę starej oferty.';
+          const r = await removeOffer(id, status, legacy && consent);
+          if (!r.ok) {
+            if (r.status !== undefined) router.refresh();
+            return r.error ?? 'Nie udało się usunąć oferty';
+          }
+          toast.success(r.message ?? 'Usunięto ofertę');
+          router.refresh();
+          return null;
+        }}>
+        <p>{effect}</p>
+        {legacy && (
+          <label className="flex items-start gap-2 rounded border border-bad/40 p-2">
+            <input type="checkbox" className="mt-1" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+            <span>To <b>stara oferta spoza Wystawiarki</b> (z importu asortymentu). Wyrażam zgodę na jej zmianę w Allegro.</span>
+          </label>
+        )}
+        <p className="text-muted-foreground">Wpis zniknie z rejestru ofert. Zostanie zachowany w archiwum razem z historią i powiązaniem z Amazon.</p>
+      </ConfirmDialog>
+    </>
+  );
+}
+
+/** Szybka edycja: oferty Wystawiarki — tytuł, cena i liczba sztuk w Allegro; stary asortyment — tylko link Amazon. */
+export function EditOfferButton({ id, offerId, title, accountName }: { id: string; offerId: string; title: string; accountName: string }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [load, setLoad] = useState<EditLoad | null>(null);
+  const [form, setForm] = useState({ title: '', price: '', stock: '', amazonUrl: '' });
+  const [expected, setExpected] = useState<OfferValues | null>(null);
+  const [below, setBelow] = useState<PriceMargin | null>(null);
+  const [acceptBelow, setAcceptBelow] = useState(false);
+
+  const fill = (v: OfferValues | undefined, amazonUrl: string | null | undefined) => {
+    setExpected(v ?? null);
+    setBelow(null);
+    setAcceptBelow(false);
+    setForm({ title: v?.title ?? '', price: v ? v.price.toFixed(2) : '', stock: v ? String(v.stock) : '', amazonUrl: amazonUrl ?? '' });
+  };
+  const openDialog = async () => {
+    setOpen(true);
+    setLoad(null);
+    const r = await loadOfferForEdit(id);
+    setLoad(r);
+    fill(r.values, r.amazonUrl);
+  };
+  const values: OfferValues | undefined = expected ? { title: form.title.trim(), price: Number(form.price.replace(',', '.')), stock: Number(form.stock) } : undefined;
+  const changes = expected && values ? [
+    values.title !== expected.title && ['Tytuł', expected.title, values.title],
+    Math.abs(values.price - expected.price) >= 0.005 && ['Cena', `${expected.price.toFixed(2)} zł`, `${values.price.toFixed(2)} zł`],
+    values.stock !== expected.stock && ['Liczba sztuk', String(expected.stock), String(values.stock)],
+  ].filter(Boolean) as string[][] : [];
+  const field = 'mt-1 h-8 w-full rounded-lg border border-input bg-background px-2 text-sm disabled:opacity-60';
+
+  return (
+    <>
+      <Button size="sm" variant="outline" onClick={openDialog}>Edytuj</Button>
+      <ConfirmDialog open={open} onOpenChange={setOpen} title="Edytuj ofertę" description={`${title} · AL ${offerId} · konto ${accountName}`}
+        confirmLabel={changes.length ? `Zapisz i wyślij do Allegro (${accountName})` : 'Zapisz'}
+        onConfirm={async () => {
+          if (!load?.ok) return load?.error ?? 'Oferta jeszcze się wczytuje';
+          const r = await editOffer(id, { amazonUrl: form.amazonUrl || null, values: load.legacy ? undefined : values, expected: expected ?? undefined, acceptBelowThreshold: acceptBelow });
+          if (r.belowThreshold && r.margin) {
+            setBelow(r.margin);
+            return 'Cena jest poniżej progu marży — sprawdź wyliczenie i potwierdź, jeśli to świadoma decyzja.';
+          }
+          if (!r.ok) {
+            if (r.current) fill(r.current, form.amazonUrl);
+            return r.error ?? 'Nie udało się zapisać';
+          }
+          toast.success(r.message ?? 'Zapisano');
+          router.refresh();
+          return null;
+        }}>
+        {!load && <p className="text-muted-foreground">Wczytywanie aktualnych danych z Allegro…</p>}
+        {load && !load.ok && <p className="text-bad">{load.error}</p>}
+        {load?.ok && (
+          <div className="space-y-3">
+            {load.legacy ? (
+              <p className="rounded border border-warn/40 p-2">To <b>stara oferta spoza Wystawiarki</b> — w rejestrze możesz zmienić tylko link Amazon. W Allegro nic się nie zmieni.</p>
+            ) : (
+              <>
+                <label className="block">Tytuł ({form.title.trim().length}/75)
+                  <input className={field} maxLength={75} disabled={!load.fullAccess} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block">Cena (zł)
+                    <input className={field} inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
+                  </label>
+                  <label className="block">Liczba sztuk
+                    <input className={field} inputMode="numeric" disabled={!load.fullAccess} value={form.stock} onChange={(e) => setForm({ ...form, stock: e.target.value })} />
+                  </label>
+                </div>
+                {!load.fullAccess && <p className="text-xs text-muted-foreground">Tytuł i liczbę sztuk zmienia szefostwo lub administrator.</p>}
+              </>
+            )}
+            <label className="block">Link Amazon
+              <input className={field} placeholder="https://www.amazon.pl/dp/…" value={form.amazonUrl} onChange={(e) => setForm({ ...form, amazonUrl: e.target.value })} />
+            </label>
+            {changes.length > 0 && (
+              <div className="rounded border p-2">
+                <p className="font-medium">Zmiany w Allegro na koncie {accountName}:</p>
+                <ul className="mt-1 space-y-1">{changes.map(([k, a, b]) => <li key={k}><b>{k}:</b> {a} → {b}</li>)}</ul>
+              </div>
+            )}
+            {below && Math.abs(below.priceGross - (values?.price ?? 0)) < 0.005 && (
+              <div className="rounded border border-bad/40 p-2">
+                <p>Przy cenie {below.priceGross.toFixed(2)} zł: zarobek na czysto {below.profitNet.toFixed(2)} zł, marża {below.marginPct?.toFixed(2) ?? '—'}%
+                  (wymagane {below.requiredMarginPct}% i co najmniej {below.minProfitNet} zł; koszt {below.purchaseGross.toFixed(2)} zł, prowizja {below.commissionGross.toFixed(2)} zł).</p>
+                <label className="mt-1 flex items-center gap-2">
+                  <input type="checkbox" checked={acceptBelow} onChange={(e) => setAcceptBelow(e.target.checked)} /> Potwierdzam cenę poniżej progu
+                </label>
+              </div>
+            )}
+          </div>
+        )}
+      </ConfirmDialog>
+    </>
+  );
+}

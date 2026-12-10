@@ -2,10 +2,12 @@ import Link from 'next/link';
 import { Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { formatPLN, formatPct } from '@/lib/pricingCalculator';
-import type { OfferFilter, OfferRow } from '@/lib/offers';
+import { OFFER_LIMITS, type OfferFilter, type OfferRow } from '@/lib/offers';
 import { Pill } from '@/components/common';
 import { buttonVariants } from '@/components/ui/button';
 import { AutoSubmit } from '@/components/AutoSubmit';
+import { TopScroll } from '@/components/TopScroll';
+import { EditOfferButton, RemoveOfferButton } from '@/app/(app)/offers/OfferActions';
 
 export const OFFER_STATUS: Record<string, { label: string; tone: 'ok' | 'neutral' | 'warn' }> = {
   ACTIVE: { label: 'Aktywna', tone: 'ok' }, INACTIVE: { label: 'Nieaktywna', tone: 'warn' }, ENDED: { label: 'Zakończona', tone: 'neutral' },
@@ -28,13 +30,15 @@ export function OfferFilters({ categories, value }: { categories: string[]; valu
         options={[['', 'Wszystkie statusy'], ...Object.entries(OFFER_STATUS).map(([k, v]) => [k, v.label] as [string, string])]} />
       <AutoSubmit name="sort" defaultValue={value.sort ?? ''} label="Sortowanie" className={select}
         options={[['', 'Ostatnia zmiana'], ['margin', 'Najniższa marża'], ['name', 'Nazwa A–Z']]} />
+      <AutoSubmit name="limit" defaultValue={value.limit ?? ''} label="Liczba wyświetlanych ofert" className={select}
+        options={[['', value.q ? 'Pokaż wszystkie (do 1000)' : 'Pokaż 10'], ...OFFER_LIMITS.filter((n) => value.q || n !== 10).map((n) => [String(n), `Pokaż ${n}`] as [string, string])]} />
     </form>
   );
 }
 
-export function OffersTable({ rows, web }: { rows: OfferRow[]; web: string }) {
+export function OffersTable({ rows, web, remove, edit }: { rows: OfferRow[]; web: string; remove?: { accountName: string }; edit?: { accountName: string } }) {
   return (
-    <div className="overflow-x-auto">
+    <TopScroll>
       <table className="w-full text-sm">
         <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
           <tr>
@@ -51,7 +55,10 @@ export function OffersTable({ rows, web }: { rows: OfferRow[]; web: string }) {
               <tr key={o.id} className="border-t">
                 <td className="px-5 py-3">
                   <div className="flex items-center gap-3">
-                    <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-xs font-bold text-primary">{initials(o.topCategory)}</span>
+                    {o.imageUrl
+                      // eslint-disable-next-line @next/next/no-img-element -- miniatura z serwera zdjęć Allegro, bez optymalizacji Next
+                      ? <img src={o.imageUrl} alt="" loading="lazy" className="size-9 shrink-0 rounded-lg border bg-white object-contain" />
+                      : <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-xs font-bold text-primary">{initials(o.topCategory)}</span>}
                     <div className="min-w-0">
                       <p className="truncate font-semibold">{o.title}</p>
                       <p className="text-xs text-muted-foreground">
@@ -72,14 +79,16 @@ export function OffersTable({ rows, web }: { rows: OfferRow[]; web: string }) {
                   {o.marginPct != null ? formatPct(o.marginPct) : 'Brak danych'}
                 </td>
                 <td className="px-3 py-3"><Pill tone={s.tone}>{s.label}</Pill></td>
-                <td className="px-5 py-3 text-right">
-                  {o.draftId && <Link href={`/lister?draft=${o.draftId}`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>Edytuj</Link>}
+                <td className="px-5 py-3 text-right whitespace-nowrap">
+                  {edit && <EditOfferButton id={o.id} offerId={o.allegroOfferId} title={o.title} accountName={edit.accountName} />}
+                  {!edit && o.draftId && <Link href={`/lister?draft=${o.draftId}`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>Edytuj</Link>}
+                  {remove && <RemoveOfferButton id={o.id} offerId={o.allegroOfferId} title={o.title} status={o.status} accountName={remove.accountName} legacy={!o.draftId} />}
                 </td>
               </tr>
             );
           })}
         </tbody>
       </table>
-    </div>
+    </TopScroll>
   );
 }

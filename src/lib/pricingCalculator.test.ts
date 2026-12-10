@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  calculate, commissionFor, requiredMargin, suggestPrice, meetsThreshold, type CommissionRule,
+  calculate, commissionFor, requiredMargin, suggestPrice, meetsThreshold, MIN_PROFIT_NET, type CommissionRule,
 } from './pricingCalculator';
 
 const r2 = (x: number) => Math.round(x * 100) / 100;
@@ -121,5 +121,24 @@ describe('sugerowana cena ,99', () => {
 
   it('brak reguły prowizji → brak wyceny', () => {
     expect(suggestPrice({ purchaseGross: 50, commissionAt: () => null })).toEqual({ ok: false, reason: 'NO_COMMISSION' });
+  });
+});
+
+describe(`minimalny zarobek na czysto ${MIN_PROFIT_NET} zł`, () => {
+  it('tania oferta z marżą powyżej 20%, ale zarobkiem poniżej 10 zł nie spełnia progu', () => {
+    const r = calculate({ saleGross: 29.99, purchaseGross: 10, commissionGross: 3, deliveryFeeGross: 0 });
+    expect(r.marginPct!).toBeGreaterThan(20);
+    expect(r.profitNet).toBeLessThan(10);
+    expect(meetsThreshold(29.99, r)).toBe(false);
+  });
+
+  it('sugerowana cena daje co najmniej 10 zł zarobku, a cena o 1 zł niższa już nie spełnia warunków', () => {
+    const commissionAt = (p: number) => Math.round(p * 0.12 * 100) / 100;
+    const s = suggestPrice({ purchaseGross: 8, commissionAt });
+    if (!s.ok) throw new Error('brak sugestii');
+    expect(s.result.profitNet).toBeGreaterThanOrEqual(10);
+    const prev = Math.round((s.priceGross - 1) * 100) / 100;
+    const r = calculate({ saleGross: prev, purchaseGross: 8, commissionGross: commissionAt(prev), deliveryFeeGross: 0 });
+    expect(meetsThreshold(prev, r)).toBe(false);
   });
 });

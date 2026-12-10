@@ -22,7 +22,7 @@ const Input = z.object({
   priceGross: z.number().positive().max(1_000_000).nullish(),
   purchaseGross: z.number().nonnegative().max(1_000_000).nullish(),
   purchaseCurrency: z.literal('PLN').nullish(),
-  purchaseReadAt: z.string().nullish(),
+  purchaseReadAt: z.iso.datetime({ offset: true }).nullish(), // zła data → błąd walidacji zamiast błędu bazy
   stock: z.number().int().min(0).max(10000).default(1),
 });
 export type SaveDraftInput = z.input<typeof Input>;
@@ -121,26 +121,34 @@ export async function saveDraft(raw: SaveDraftInput): Promise<SaveResult> {
   }
 }
 
-/** Potwierdzenie ręcznego przeglądu bieżącego zestawu zdjęć. */
-export async function confirmImages(draftId: string): Promise<{ ok: boolean; error?: string }> {
+/** Potwierdzenie ręcznego przeglądu zestawu zdjęć w wersji, którą pracownik widział (nie późniejszej). */
+export async function confirmImages(draftId: string, expectedVersion: number): Promise<{ ok: boolean; error?: string; code?: 'STALE' }> {
   const sb = await supabaseServer();
-  const { error } = await sb.rpc('confirm_image_review', { p_draft: draftId });
-  return error ? { ok: false, error: error.message } : { ok: true };
+  const { error } = await sb.rpc('confirm_image_review', { p_draft: draftId, p_expected_version: expectedVersion });
+  if (!error) return { ok: true };
+  if (error.message.startsWith('STALE:')) return { ok: false, code: 'STALE', error: error.message.slice(6).trim() };
+  return { ok: false, error: error.message };
 }
 
 /** Zdjęcia szkicu z krótkotrwałymi adresami podglądu (prywatny magazyn). */
 export async function draftImages(draftId: string) {
   const sb = await supabaseServer();
-  const [{ data: imgs }, { data: d }, { data: rev }] = await Promise.all([
-    sb.from('draft_images').select('id, position, storage_path, source, source_url').eq('draft_id', draftId).order('position'),
-    sb.from('drafts').select('image_set_version').eq('id', draftId).maybeSingle(),
+  // Wersja przed zdjęciami: zmiana w międzyczasie da STALE przy potwierdzeniu, a nie potwierdzenie niewidzianych zdjęć.
+  const { data: d } = await sb.from('drafts').select('image_set_version').eq('id', draftId).maybeSingle();
+  const [{ data: imgs }, { data: rev }] = await Promise.all([
+    sb.from('draft_images').select('id, position, storage_path, original_path, source, source_url').eq('draft_id', draftId).order('position'),
     sb.from('image_reviews').select('image_set_version, reviewed_by, reviewed_at, profiles(full_name)').eq('draft_id', draftId).order('reviewed_at', { ascending: false }).limit(1).maybeSingle(),
   ]);
-  const paths = (imgs ?? []).map((i) => i.storage_path);
+  const edited = (imgs ?? []).filter((i) => i.original_path && i.original_path !== i.storage_path);
+  const paths = [...(imgs ?? []).map((i) => i.storage_path), ...edited.map((i) => i.original_path!)];
   const { data: signed } = paths.length ? await sb.storage.from('product-images').createSignedUrls(paths, 3600) : { data: [] };
+  const n0 = (imgs ?? []).length;
   const review = rev && d && rev.image_set_version === d.image_set_version ? rev : null;
   return {
-    images: (imgs ?? []).map((i, n) => ({ ...i, url: signed?.[n]?.signedUrl ?? null })),
+    images: (imgs ?? []).map((i, n) => ({
+      ...i, original_path: undefined, url: signed?.[n]?.signedUrl ?? null,
+      originalUrl: edited.includes(imgs![n]) ? signed?.[n0 + edited.indexOf(imgs![n])]?.signedUrl ?? null : null,
+    })),
     imageSetVersion: d?.image_set_version ?? 0,
     review: review ? { at: review.reviewed_at, by: (review.profiles as unknown as { full_name: string | null } | null)?.full_name ?? null } : null,
   };

@@ -2,6 +2,7 @@ import 'server-only';
 // Klient Allegro REST API: osobna aplikacja OAuth2 dla każdego konta (ALLEGRO_1_* / ALLEGRO_2_*),
 // tokeny w Supabase Vault, odświeżanie po stronie serwera, ponowienia przy limitach i błędach 5xx.
 import { createHash, randomBytes } from 'node:crypto';
+import { shouldRetry } from '@/lib/allegroRetry';
 import { ConfigError, HttpError, supabaseAdmin } from '@/lib/supabase';
 
 export type AllegroAccountRow = { id: string; code: string; name: string; app_slot: number; environment: 'sandbox' | 'production' };
@@ -97,7 +98,8 @@ export async function completeAuthorization(state: string, code: string, userId:
   return acc;
 }
 
-// shortcut: blokada odświeżania tylko w obrębie jednej instancji; przy wielu instancjach dodać blokadę w bazie.
+// shortcut: blokada odświeżania tylko w obrębie jednej instancji; odświeżenie przez inną instancję rozpoznajemy po zmianie
+// zapisanych tokenów (po invalid_grant i po 401). Gdy mimo to pojawią się fałszywe wygaśnięcia, dodać blokadę w bazie (advisory lock).
 const refreshing = new Map<string, Promise<string>>();
 
 async function markConnection(accountId: string, status: 'expired' | 'error', message: string) {
@@ -105,11 +107,19 @@ async function markConnection(accountId: string, status: 'expired' | 'error', me
     .eq('allegro_account_id', accountId);
 }
 
-async function accessToken(acc: AllegroAccountRow, forceRefresh = false): Promise<string> {
+type StoredTokens = { access_token: string; refresh_token: string; access_expires_at: string };
+
+async function readTokens(acc: AllegroAccountRow): Promise<StoredTokens | undefined> {
   const { data, error } = await supabaseAdmin().rpc('get_allegro_tokens', { acc: acc.id });
   if (error) throw new Error(`get_allegro_tokens: ${error.message}`);
-  const t = data?.[0];
+  return data?.[0];
+}
+
+/** `used`: token, który właśnie dostał 401 — jeśli zapisany jest już inny, odświeżyła go inna instancja. */
+async function accessToken(acc: AllegroAccountRow, forceRefresh = false, used?: string): Promise<string> {
+  const t = await readTokens(acc);
   if (!t?.access_token) throw new AllegroError(409, `Konto ${acc.name} nie jest połączone z Allegro`, 'NOT_CONNECTED');
+  if (forceRefresh && used && t.access_token !== used) return t.access_token;
   if (!forceRefresh && new Date(t.access_expires_at).getTime() - Date.now() > 120_000) return t.access_token;
 
   const pending = refreshing.get(acc.id);
@@ -117,13 +127,18 @@ async function accessToken(acc: AllegroAccountRow, forceRefresh = false): Promis
   const p = (async () => {
     try {
       const tok = await tokenRequest(acc, { grant_type: 'refresh_token', refresh_token: t.refresh_token, redirect_uri: appConfig(acc.app_slot).redirect });
-      await supabaseAdmin().rpc('store_allegro_tokens', {
+      const { error } = await supabaseAdmin().rpc('store_allegro_tokens', {
         acc: acc.id, access_token: tok.access_token, refresh_token: tok.refresh_token,
         expires_at: new Date(Date.now() + tok.expires_in * 1000).toISOString(),
       });
+      if (error) throw new Error(`store_allegro_tokens: ${error.message}`);
       return tok.access_token;
     } catch (e) {
       if (e instanceof AllegroError && e.status === 401) {
+        // Refresh token jest jednorazowy: inna instancja mogła go właśnie zużyć — chwilę czekamy na jej zapis i bierzemy nowe tokeny.
+        await sleep(1000);
+        const now = await readTokens(acc).catch(() => undefined);
+        if (now?.access_token && (now.refresh_token !== t.refresh_token || now.access_expires_at !== t.access_expires_at)) return now.access_token;
         await markConnection(acc.id, 'expired', 'Autoryzacja wygasła — połącz konto ponownie');
         throw new AllegroError(409, `Autoryzacja konta ${acc.name} wygasła. Połącz konto ponownie w ustawieniach.`, 'AUTH_EXPIRED');
       }
@@ -138,7 +153,8 @@ async function accessToken(acc: AllegroAccountRow, forceRefresh = false): Promis
 
 // ---------- Wywołania API ----------
 
-type CallOpts = { method?: string; body?: unknown; query?: Record<string, string | string[] | undefined>; headers?: Record<string, string>; host?: 'api' | 'upload'; raw?: BodyInit };
+/** `idempotent`: POST bez skutków ubocznych (podgląd, upload pliku), który wolno ponawiać po błędzie sieci i 5xx. */
+type CallOpts = { method?: string; body?: unknown; query?: Record<string, string | string[] | undefined>; headers?: Record<string, string>; host?: 'api' | 'upload'; raw?: BodyInit; idempotent?: boolean };
 export type AllegroResponse<T> = { status: number; data: T; headers: Headers };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -148,7 +164,7 @@ function userMessage(status: number, json: { errors?: { userMessage?: string; me
   return first?.userMessage || first?.message || `Allegro zwróciło błąd ${status}`;
 }
 
-/** Wywołanie w imieniu konta Allegro z jego aplikacją i tokenami. Ponawia 429/5xx, raz odświeża token przy 401. */
+/** Wywołanie w imieniu konta Allegro z jego aplikacją i tokenami. Ponawia według shouldRetry (POST tylko 429), raz odświeża token przy 401. */
 export async function allegro<T = unknown>(accountId: string, path: string, o: CallOpts = {}): Promise<AllegroResponse<T>> {
   const acc = await loadAccount(accountId);
   const url = new URL(path, hosts(acc.environment)[o.host ?? 'api']);
@@ -156,13 +172,14 @@ export async function allegro<T = unknown>(accountId: string, path: string, o: C
     if (Array.isArray(v)) v.forEach((x) => url.searchParams.append(k, x));
     else if (v !== undefined) url.searchParams.set(k, v);
   }
+  const method = o.method ?? 'GET';
   let token = await accessToken(acc);
   let refreshed = false;
   for (let attempt = 0; ; attempt++) {
     let res: Response;
     try {
       res = await fetch(url, {
-        method: o.method ?? 'GET',
+        method,
         headers: {
           Authorization: `Bearer ${token}`, Accept: MEDIA, 'Accept-Language': 'pl-PL', ...UA(),
           ...(o.body !== undefined ? { 'Content-Type': MEDIA } : {}), ...o.headers,
@@ -171,11 +188,11 @@ export async function allegro<T = unknown>(accountId: string, path: string, o: C
         signal: AbortSignal.timeout(30_000),
       });
     } catch {
-      if (attempt < 2) { await sleep(1000 * 2 ** attempt); continue; }
+      if (shouldRetry(method, 'network', attempt, o.idempotent)) { await sleep(1000 * 2 ** attempt); continue; }
       throw new AllegroError(504, 'Brak odpowiedzi z Allegro', 'NETWORK');
     }
-    if (res.status === 401 && !refreshed) { refreshed = true; token = await accessToken(acc, true); continue; }
-    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+    if (res.status === 401 && !refreshed) { refreshed = true; token = await accessToken(acc, true, token); continue; }
+    if ((res.status === 429 || res.status >= 500) && shouldRetry(method, res.status, attempt, o.idempotent)) {
       const retryAfter = Number(res.headers.get('retry-after')) || 2 ** attempt;
       await sleep(Math.min(retryAfter, 10) * 1000);
       continue;
@@ -193,7 +210,8 @@ export async function allegro<T = unknown>(accountId: string, path: string, o: C
 /** Wysyła plik obrazu do Allegro i zwraca adres zdjęcia na serwerach Allegro. */
 export async function uploadImage(accountId: string, bytes: Uint8Array, contentType = 'image/jpeg') {
   const r = await allegro<{ location: string }>(accountId, '/sale/images', {
-    method: 'POST', host: 'upload', raw: Buffer.from(bytes), headers: { 'Content-Type': contentType },
+    // Ponowienie najwyżej zostawi nieużyty plik na serwerach Allegro, więc traktujemy upload jak idempotentny.
+    method: 'POST', host: 'upload', raw: Buffer.from(bytes), headers: { 'Content-Type': contentType }, idempotent: true,
   });
   return r.data.location;
 }
@@ -246,8 +264,9 @@ export async function categoryParameters(accountId: string, categoryId: string) 
 /** Prowizja dla ceny i kategorii z kalkulatora Allegro (D4). Zwraca kwotę brutto w PLN. */
 export async function commissionPreview(accountId: string, categoryId: string, priceGross: number) {
   const { data } = await allegro<{ commissions?: { fee: { amount: string; currency: string } }[] }>(accountId, '/pricing/offer-fee-preview', {
-    method: 'POST',
-    body: { offer: { category: { id: categoryId }, sellingMode: { format: 'BUY_NOW', price: { amount: priceGross.toFixed(2), currency: 'PLN' } } } },
+    method: 'POST', idempotent: true,
+    // Allegro odrzuca podgląd (422) bez pól publication i parameters, nawet pustych.
+    body: { offer: { category: { id: categoryId }, sellingMode: { format: 'BUY_NOW', price: { amount: priceGross.toFixed(2), currency: 'PLN' } }, publication: {}, parameters: [] } },
   });
   const list = data.commissions ?? [];
   if (!list.length) throw new AllegroError(422, 'Allegro nie zwróciło prowizji dla tej kategorii', 'NO_COMMISSION');

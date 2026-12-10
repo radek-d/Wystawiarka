@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
-import { FilePlus2, FileStack, LayoutGrid, List, Loader2, LogOut, Menu, Settings, Users, X } from 'lucide-react';
+import { FilePlus2, FileStack, LayoutGrid, List, Loader2, LogOut, Menu, Settings, Sparkles, Users, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { switchAccount, signOut } from '@/app/actions';
 import type { Account } from '@/lib/accounts';
@@ -24,14 +24,20 @@ export function AppShell({ accounts, current, user, children }: Props) {
   const [target, setTarget] = useState<Account | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
-  const nav = [
-    { href: '/', label: 'Przegląd', icon: LayoutGrid },
-    { href: '/offers', label: 'Oferty', icon: List },
-    { href: '/lister', label: 'Nowa oferta', icon: FilePlus2 },
-    { href: '/drafts', label: 'Szkice', icon: FileStack },
-    ...(user.fullAccess ? [{ href: '/settings/team', label: 'Zespół', icon: Users }] : []),
-    { href: '/settings/defaults', label: 'Ustawienia', icon: Settings },
+  const groups = [
+    { label: 'Sprzedaż', items: [
+      { href: '/', label: 'Przegląd', icon: LayoutGrid },
+      { href: '/offers', label: 'Oferty', icon: List },
+      { href: '/lister', label: 'Nowa oferta', icon: FilePlus2 },
+      { href: '/drafts', label: 'Szkice', icon: FileStack },
+    ] },
+    { label: 'Konfiguracja', items: [
+      ...(user.fullAccess ? [{ href: '/settings/team', label: 'Zespół', icon: Users }] : []),
+      { href: '/settings/defaults', label: 'Ustawienia', icon: Settings },
+      { href: '/settings/ai', label: 'Generowanie ofert', icon: Sparkles },
+    ] },
   ];
+  const nav = groups.flatMap((g) => g.items);
   const isActive = (href: string) => (href === '/' ? pathname === '/' : pathname.startsWith(href));
   const crumb = nav.find((n) => isActive(n.href))?.label ?? 'Panel';
 
@@ -45,54 +51,62 @@ export function AppShell({ accounts, current, user, children }: Props) {
   }
 
   const sidebar = (
-    <div className="flex h-full flex-col gap-6 p-4">
-      <Link href="/" className="flex items-center gap-3 px-1" onClick={() => setMenuOpen(false)}>
-        <span className="grid size-11 place-items-center rounded-xl bg-sidebar-primary text-xl font-bold text-sidebar-primary-foreground">
-          {current?.name.charAt(0) ?? 'W'}
-        </span>
-        <span className="leading-tight">
-          <span className="block text-lg font-bold">{current?.name ?? 'Wystawiarka'}</span>
-          <span className="block text-xs text-sidebar-foreground/70">Panel sprzedaży</span>
-        </span>
+    <div className="flex h-full flex-col">
+      <Link href="/" className="flex h-14 items-center gap-2.5 border-b border-sidebar-border px-4" onClick={() => setMenuOpen(false)}>
+        <span className="grid size-7 place-items-center rounded-md bg-primary text-sm font-semibold text-primary-foreground">W</span>
+        <span className="text-[15px] font-semibold tracking-tight text-foreground">Wystawiarka</span>
       </Link>
 
-      <div role="radiogroup" aria-label="Konto Allegro" className="grid gap-1 rounded-xl bg-sidebar-accent/60 p-1">
-        {accounts.map((a) => {
-          const active = a.id === current?.id;
-          return (
-            <button key={a.id} role="radio" aria-checked={active} onClick={() => choose(a)} disabled={pending}
-              className={cn('flex items-center gap-2 rounded-lg px-3 py-1.5 text-left text-sm transition-colors',
-                active ? 'bg-sidebar font-semibold text-sidebar-accent-foreground' : 'text-sidebar-foreground/70 hover:text-sidebar-accent-foreground')}>
-              <span className={cn('size-2 rounded-full', ACCOUNT_COLOR[a.code] ?? 'bg-muted')} aria-hidden />
-              {a.name}
-              {a.environment === 'sandbox' && <span className="ml-auto text-[10px] uppercase opacity-70">sandbox</span>}
-              {pending && target?.id === a.id && <Loader2 className="ml-auto size-3.5 animate-spin" />}
-            </button>
-          );
-        })}
-        {accounts.length === 0 && <span className="px-3 py-1.5 text-sm text-sidebar-foreground/70">Brak dostępu do kont</span>}
+      <div className="px-3 pt-4">
+        <p className="px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Konto Allegro</p>
+        <div role="radiogroup" aria-label="Konto Allegro" className="grid grid-cols-2 gap-1 rounded-lg border border-sidebar-border bg-sidebar-accent p-1">
+          {accounts.map((a) => {
+            const active = a.id === current?.id;
+            return (
+              <button key={a.id} role="radio" aria-checked={active} onClick={() => choose(a)} disabled={pending}
+                className={cn('flex min-w-0 items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[13px] transition-colors',
+                  active ? 'bg-card font-medium text-foreground shadow-xs ring-1 ring-sidebar-border' : 'text-muted-foreground hover:text-foreground')}>
+                {pending && target?.id === a.id
+                  ? <Loader2 className="size-3 animate-spin" />
+                  : <span className={cn('size-1.5 shrink-0 rounded-full', ACCOUNT_COLOR[a.code] ?? 'bg-muted-foreground')} aria-hidden />}
+                <span className="truncate">{a.name}</span>
+              </button>
+            );
+          })}
+          {accounts.length === 0 && <span className="col-span-2 px-2 py-1.5 text-[13px] text-muted-foreground">Brak dostępu do kont</span>}
+        </div>
       </div>
 
-      <nav className="grid gap-1" aria-label="Główna nawigacja">
-        {nav.map((n) => (
-          <Link key={n.href} href={n.href} onClick={() => setMenuOpen(false)} aria-current={isActive(n.href) ? 'page' : undefined}
-            className={cn('flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors hover:bg-sidebar-accent',
-              isActive(n.href) && 'bg-sidebar-accent text-sidebar-accent-foreground')}>
-            <n.icon className="size-4" /> {n.label}
-          </Link>
+      <nav className="flex-1 space-y-5 overflow-y-auto px-3 pt-5" aria-label="Główna nawigacja">
+        {groups.map((g) => g.items.length > 0 && (
+          <div key={g.label}>
+            <p className="px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{g.label}</p>
+            <div className="grid gap-0.5">
+              {g.items.map((n) => {
+                const active = isActive(n.href);
+                return (
+                  <Link key={n.href} href={n.href} onClick={() => setMenuOpen(false)} aria-current={active ? 'page' : undefined}
+                    className={cn('flex items-center gap-2.5 rounded-md px-2 py-1.5 text-[13.5px] transition-colors',
+                      active ? 'bg-accent font-medium text-accent-foreground' : 'text-sidebar-foreground hover:bg-sidebar-accent hover:text-foreground')}>
+                    <n.icon className={cn('size-4', active ? 'text-primary' : 'text-muted-foreground')} /> {n.label}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
         ))}
       </nav>
 
-      <div className="mt-auto flex items-center gap-3 border-t border-sidebar-border pt-4">
-        <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-sidebar-accent text-sm font-bold">
+      <div className="flex items-center gap-2.5 border-t border-sidebar-border px-4 py-3">
+        <span className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-xs font-semibold text-foreground">
           {(user.email ?? '?').charAt(0).toUpperCase()}
         </span>
         <div className="min-w-0 flex-1 text-xs leading-tight">
-          <div className="truncate">{user.email}</div>
-          <div className="text-sidebar-foreground/70">{ROLE_LABEL[user.role]}</div>
+          <div className="truncate font-medium text-foreground">{user.email}</div>
+          <div className="text-muted-foreground">{ROLE_LABEL[user.role]}</div>
         </div>
         <form action={signOut}>
-          <button className="rounded-md p-1.5 hover:bg-sidebar-accent" aria-label="Wyloguj"><LogOut className="size-4" /></button>
+          <button className="rounded-md p-1.5 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground" aria-label="Wyloguj"><LogOut className="size-4" /></button>
         </form>
       </div>
     </div>
@@ -100,7 +114,7 @@ export function AppShell({ accounts, current, user, children }: Props) {
 
   return (
     <div className="min-h-screen md:grid md:grid-cols-[15rem_1fr]">
-      <aside className="sticky top-0 hidden h-screen bg-sidebar text-sidebar-foreground md:block">{sidebar}</aside>
+      <aside className="sticky top-0 hidden h-screen border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:block">{sidebar}</aside>
       {menuOpen && (
         <div className="fixed inset-0 z-50 md:hidden">
           <button className="absolute inset-0 bg-black/40" aria-label="Zamknij menu" onClick={() => setMenuOpen(false)} />
@@ -108,21 +122,21 @@ export function AppShell({ accounts, current, user, children }: Props) {
         </div>
       )}
       <div className="flex min-w-0 flex-col">
-        <header className="sticky top-0 z-40 flex items-center gap-3 border-b bg-card px-4 py-3 md:px-8">
+        <header className="sticky top-0 z-40 flex h-14 items-center gap-3 border-b bg-background/95 px-4 backdrop-blur md:px-8">
           <button className="md:hidden" onClick={() => setMenuOpen((o) => !o)} aria-label="Menu" aria-expanded={menuOpen}>
             {menuOpen ? <X className="size-5" /> : <Menu className="size-5" />}
           </button>
           <p className="text-sm text-muted-foreground">
-            <span className="hidden sm:inline">Panel sprzedaży / </span><span className="text-foreground">{crumb}</span>
+            <span className="hidden sm:inline">{current?.name ?? 'Panel'} / </span><span className="font-medium text-foreground">{crumb}</span>
           </p>
           {current && (
-            <span className="ml-auto flex items-center gap-2 text-sm font-medium">
+            <span className="ml-auto flex items-center gap-2 rounded-full border bg-card px-3 py-1 text-xs font-medium">
               <span className={cn('size-2 rounded-full', ACCOUNT_COLOR[current.code])} aria-hidden />
               Konto: {current.name}
             </span>
           )}
         </header>
-        <main className="w-full flex-1 px-4 py-8 md:px-8" aria-busy={pending}>
+        <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-8 md:px-8" aria-busy={pending}>
           {pending ? (
             // Podczas przełączania nie pokazujemy danych poprzedniego konta pod nazwą nowego.
             <div className="flex h-64 items-center justify-center gap-2 text-muted-foreground" role="status">

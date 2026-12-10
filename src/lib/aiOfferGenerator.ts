@@ -50,17 +50,30 @@ type RunOpts<T extends z.ZodType> = {
   force?: boolean; // pomija pamięć podręczną
 };
 
-/** Wykonuje zadanie AI z walidacją schematu; identyczne wejście zwraca zapisany wynik. */
+/** Klucz pamięci podręcznej: rodzaj zadania, model, instrukcje i dane. */
+export const aiInputHash = (kind: AiKind, model: string, system: string, user: string) =>
+  createHash('sha256').update(JSON.stringify([kind, model, system, user])).digest('hex');
+
+/** Zapisany wynik identycznego zadania — tylko własny: wynik z pomocnika lokalnego podaje przeglądarka,
+ *  więc wspólna pamięć pozwoliłaby jednemu użytkownikowi podstawić treść innym. ai_jobs.user_id = auth.uid(). */
+export async function cachedAiOutput<T extends z.ZodType>(kind: AiKind, inputHash: string, schema: T, userId: string): Promise<z.infer<T> | null> {
+  const sb = await supabaseServer();
+  const { data: hit } = await sb.from('ai_jobs').select('output')
+    .eq('kind', kind).eq('input_hash', inputHash).eq('user_id', userId).is('error', null).not('output', 'is', null)
+    .order('created_at', { ascending: false }).limit(1).maybeSingle();
+  const parsed = hit ? schema.safeParse(hit.output) : null;
+  return parsed?.success ? parsed.data : null;
+}
+
+/** Wykonuje zadanie AI z walidacją schematu; identyczne wejście tego samego użytkownika zwraca zapisany wynik. */
 export async function runAiJob<T extends z.ZodType>(o: RunOpts<T>): Promise<{ output: z.infer<T>; cached: boolean }> {
   const sb = await supabaseServer();
-  const inputHash = createHash('sha256').update(JSON.stringify([o.kind, o.model, o.system, o.user])).digest('hex');
+  const inputHash = aiInputHash(o.kind, o.model, o.system, o.user);
 
   if (!o.force) {
-    const { data: hit } = await sb.from('ai_jobs').select('output')
-      .eq('kind', o.kind).eq('input_hash', inputHash).is('error', null).not('output', 'is', null)
-      .order('created_at', { ascending: false }).limit(1).maybeSingle();
-    const parsed = hit ? o.schema.safeParse(hit.output) : null;
-    if (parsed?.success) return { output: parsed.data, cached: true };
+    const userId = (await sb.auth.getClaims()).data?.claims?.sub;
+    const hit = userId ? await cachedAiOutput(o.kind, inputHash, o.schema, userId) : null;
+    if (hit !== null) return { output: hit, cached: true };
   }
 
   const log = (row: Record<string, unknown>) =>
@@ -101,7 +114,7 @@ export async function offerRules() {
   return rules;
 }
 
-const GeneratedOffer = z.object({
+export const GeneratedOffer = z.object({
   status: z.enum(['ok', 'insufficient_data']),
   missing: z.string().describe('Gdy insufficient_data: krótko, jakich danych brakuje. W przeciwnym razie pusty tekst.'),
   title: z.string(),
@@ -111,7 +124,7 @@ const GeneratedOffer = z.object({
   faq: z.array(z.object({ question: z.string(), answer: z.string() })),
 });
 
-const STRUCTURED_FORMAT = `
+export const STRUCTURED_FORMAT = `
 FORMAT ODPOWIEDZI W TEJ APLIKACJI
 Zamiast bloków writing zwróć pola strukturalne zgodne ze schematem:
 - title: tytuł (bez gwiazdek);
@@ -126,12 +139,23 @@ export type GenerateResult =
   | { status: 'ok'; content: OfferContent; cached: boolean }
   | { status: 'insufficient_data'; missing: string; cached: boolean };
 
+/** Instrukcje (zasady z message.txt + format strukturalny) i dane produktu — wspólne dla Claude i ChatGPT. */
+export async function offerPrompt(facts: ProductFacts) {
+  return {
+    system: `${await offerRules()}\n${STRUCTURED_FORMAT}`,
+    user: `<dane_produktu>\n${factsToText(facts)}\n</dane_produktu>`,
+  };
+}
+
 export async function generateOffer(facts: ProductFacts, opts: { draftId?: string | null; force?: boolean } = {}): Promise<GenerateResult> {
-  const system = `${await offerRules()}\n${STRUCTURED_FORMAT}`;
-  const user = `<dane_produktu>\n${factsToText(facts)}\n</dane_produktu>`;
+  const { system, user } = await offerPrompt(facts);
   const { output, cached } = await runAiJob({
     kind: 'generate_offer', model: models().main, system, user, schema: GeneratedOffer, maxTokens: 4000, ...opts,
   });
+  return toGenerateResult(output, cached);
+}
+
+export function toGenerateResult(output: z.infer<typeof GeneratedOffer>, cached: boolean): GenerateResult {
   if (output.status === 'insufficient_data') {
     return { status: 'insufficient_data', missing: output.missing || 'Dodaj opis lub parametry produktu.', cached };
   }

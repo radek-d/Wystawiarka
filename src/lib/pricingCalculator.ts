@@ -126,13 +126,17 @@ export type Suggestion =
   | { ok: true; priceGross: number; commissionGross: number; result: CalcResult; requiredMarginPct: number }
   | { ok: false; reason: 'NO_COMMISSION' | 'NOT_FOUND' };
 
-/** Zgodność z progiem: rzeczywista marża (pełna precyzja) ≥ próg dla przedziału tej ceny. */
+/** Minimalny zarobek na czysto na sztuce (decyzja szefostwa 2026-12-10), niezależnie od progu marży. */
+export const MIN_PROFIT_NET = 10;
+
+/** Zgodność z progiem: rzeczywista marża (pełna precyzja) ≥ próg dla przedziału tej ceny i zarobek na czysto ≥ 10 zł. */
 export function meetsThreshold(priceGross: number, result: CalcResult, thresholds = DEFAULT_THRESHOLDS) {
-  return result.marginPct !== null && result.marginPct >= requiredMargin(priceGross, thresholds) - 1e-9;
+  return result.marginPct !== null && result.marginPct >= requiredMargin(priceGross, thresholds) - 1e-9
+    && result.profitNet >= MIN_PROFIT_NET - 1e-9;
 }
 
 /**
- * Najniższa cena z końcówką ,99 spełniająca próg własnego przedziału.
+ * Najniższa cena z końcówką ,99 spełniająca próg własnego przedziału i minimalny zarobek na czysto.
  * Sprawdza każdą kandydatkę po kolei, więc granice przedziałów marży i prowizji są uwzględnione.
  */
 export function suggestPrice(input: SuggestInput): Suggestion {

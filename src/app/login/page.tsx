@@ -23,7 +23,10 @@ function LoginForm() {
     });
     setBusy(false);
     if (error) return setError('Nieprawidłowy e-mail lub hasło.');
-    router.replace(next.startsWith('/') && !next.startsWith('//') ? next : '/');
+    // Tylko ścieżka w tej samej domenie (odrzuca też „/\evil.com”, które przeglądarka czyta jak //evil.com).
+    let target: URL | null = null;
+    try { target = new URL(next, location.origin); } catch { /* nieprawidłowy adres — wracamy na start */ }
+    router.replace(target?.origin === location.origin ? target.pathname + target.search : '/');
     router.refresh();
   }
 

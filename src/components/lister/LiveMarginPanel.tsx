@@ -1,12 +1,12 @@
 'use client';
 // Kalkulator szkicu: prowizja z Allegro dla kategorii i ceny, zysk i marża według arkusza, próg i sugerowana cena ,99.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Missing, Pill } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
-import { formatPct, formatPLN, type CalcResult } from '@/lib/pricingCalculator';
+import { formatPct, formatPLN, MIN_PROFIT_NET, type CalcResult } from '@/lib/pricingCalculator';
 
 type Resp = {
   commissionGross: number; deliveryFeeGross: number; result: CalcResult | null; requiredMarginPct: number; meetsThreshold: boolean | null;
@@ -21,20 +21,25 @@ export function LiveMarginPanel({ accountId, categoryId, purchaseGross, price, o
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [text, setText] = useState(price != null ? String(price).replace('.', ',') : '');
+  // Ostatnia cena podpowiedziana automatycznie i dla jakich danych — ręcznie wpisanej ceny nie nadpisujemy.
+  const auto = useRef<{ key: string; price: number } | null>(null);
 
   useEffect(() => {
     if (!categoryId || !price) return;
+    // Odpowiedź dla starszych danych może przyjść po nowszej — wtedy ją pomijamy.
+    let stale = false;
     const t = setTimeout(() => {
       setLoading(true);
       setError(null);
       api<Resp>('/api/allegro/commission', { json: { account: accountId, categoryId, priceGross: price, purchaseGross } })
-        .then(setData).catch((e) => { setData(null); setError(e instanceof ApiError ? e.message : 'Brak wyceny prowizji'); })
-        .finally(() => setLoading(false));
+        .then((r) => { if (!stale) setData(r); })
+        .catch((e) => { if (!stale) { setData(null); setError(e instanceof ApiError ? e.message : 'Brak wyceny prowizji'); } })
+        .finally(() => { if (!stale) setLoading(false); });
     }, 600);
-    return () => clearTimeout(t);
+    return () => { stale = true; clearTimeout(t); setLoading(false); };
   }, [accountId, categoryId, price, purchaseGross]);
 
-  async function suggest() {
+  async function suggest(key?: string) {
     if (!categoryId || purchaseGross == null) return;
     setLoading(true);
     setError(null);
@@ -43,12 +48,24 @@ export function LiveMarginPanel({ accountId, categoryId, purchaseGross, price, o
       if (!r.suggestion) { setError('Nie znaleziono ceny spełniającej próg marży'); return; }
       onPrice(r.suggestion.priceGross);
       setText(r.suggestion.priceGross.toFixed(2).replace('.', ','));
+      auto.current = { key: key ?? `${categoryId}|${purchaseGross}`, price: r.suggestion.priceGross };
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Nie udało się wyliczyć ceny');
     } finally {
       setLoading(false);
     }
   }
+
+  // Automatyczna podpowiedź po ustaleniu kategorii i kosztu zakupu oraz po ich zmianie (gdy cena nie była wpisana ręcznie).
+  useEffect(() => {
+    if (!editable || !categoryId || purchaseGross == null) return;
+    const key = `${categoryId}|${purchaseGross}`;
+    if (auto.current?.key === key) return;
+    if (price != null && price !== auto.current?.price) return;
+    const t = setTimeout(() => suggest(key), 600);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reaguje tylko na zmianę danych wejściowych wyceny
+  }, [editable, categoryId, purchaseGross]);
 
   const r = data?.result;
   const row = (label: string, v: string, strong = false) => (
@@ -68,7 +85,7 @@ export function LiveMarginPanel({ accountId, categoryId, purchaseGross, price, o
           }} />
         {!price && <Missing>cena</Missing>}
       </div>
-      <Button size="sm" variant="outline" className="w-full" disabled={!editable || loading || !categoryId || purchaseGross == null} onClick={suggest}>
+      <Button size="sm" variant="outline" className="w-full" disabled={!editable || loading || !categoryId || purchaseGross == null} onClick={() => suggest()}>
         Zaproponuj najniższą cenę z końcówką ,99
       </Button>
       {!categoryId && <p className="text-xs text-muted-foreground">Brak wyceny: prowizja zależy od zatwierdzonej kategorii.</p>}
@@ -91,8 +108,8 @@ export function LiveMarginPanel({ accountId, categoryId, purchaseGross, price, o
           )}
           <div className="pt-1">
             {data.meetsThreshold == null ? null : data.meetsThreshold
-              ? <Pill tone="ok">Spełnia próg {data.requiredMarginPct}%</Pill>
-              : <Pill tone="bad">Poniżej progu {data.requiredMarginPct}%</Pill>}
+              ? <Pill tone="ok">Spełnia próg {data.requiredMarginPct}% i min. {MIN_PROFIT_NET} zł zarobku</Pill>
+              : <Pill tone="bad">{r && r.profitNet < MIN_PROFIT_NET && (r.marginPct ?? 0) >= data.requiredMarginPct ? `Zarobek poniżej ${MIN_PROFIT_NET} zł` : `Poniżej progu ${data.requiredMarginPct}%`}</Pill>}
           </div>
           <p className="text-xs text-muted-foreground">Prowizja z kalkulatora Allegro, odczyt {new Date(data.readAt).toLocaleTimeString('pl-PL')}.</p>
         </dl>

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { commissionPreview } from '@/lib/allegroClient';
 import { calculate, DEFAULT_THRESHOLDS, meetsThreshold, requiredMargin } from '@/lib/pricingCalculator';
 import { pricingSettings } from '@/lib/pricingServer';
+import { lowestPrice99 } from '@/lib/priceSearch';
 import { errorResponse, readJson, requireSession } from '@/lib/supabase';
 
 const Body = z.object({
@@ -39,35 +40,16 @@ export async function POST(req: Request) {
 }
 
 /**
- * Najniższa cena X,99 spełniająca próg własnego przedziału. Prowizję dla każdej sprawdzanej ceny
- * podaje Allegro, więc szukamy binarnie (marża rośnie z ceną w obrębie przedziału), a potem sprawdzamy granice 500/1000 zł.
+ * Najniższa cena X,99 spełniająca próg własnego przedziału i minimalny zarobek na czysto (MIN_PROFIT_NET). Prowizję dla każdej sprawdzanej ceny
+ * podaje Allegro; wyszukiwanie z wykrywaniem skoków prowizji jest w lowestPrice99.
  */
 async function suggest(account: string, categoryId: string, purchaseGross: number, deliveryFeeGross: number, thresholds: typeof DEFAULT_THRESHOLDS) {
-  const cache = new Map<number, number>();
-  const commissionAt = async (p: number) => {
-    if (!cache.has(p)) cache.set(p, await commissionPreview(account, categoryId, p));
+  // Cache obietnic: równoległe sprawdzenia tej samej ceny dzielą jedno zapytanie do Allegro.
+  const cache = new Map<number, Promise<number>>();
+  const commissionAt = (p: number) => {
+    if (!cache.has(p)) cache.set(p, commissionPreview(account, categoryId, p));
     return cache.get(p)!;
   };
-  const ok = async (p: number) => {
-    const r = calculate({ saleGross: p, purchaseGross, commissionGross: await commissionAt(p), deliveryFeeGross });
-    return meetsThreshold(p, r, thresholds) ? r : null;
-  };
-  const price = (n: number) => Math.round((n + 0.99) * 100) / 100;
-  // shortcut: zakładamy, że w obrębie przedziału marża nie maleje wraz z ceną (prawda dla prowizji procentowej z progami).
-  const brackets = [...thresholds].sort((a, b) => a.fromGross - b.fromGross);
-  for (let i = 0; i < brackets.length; i++) {
-    const from = Math.max(Math.floor(brackets[i].fromGross), Math.floor(purchaseGross));
-    const to = i + 1 < brackets.length ? Math.floor(brackets[i + 1].fromGross) - 1 : Math.max(from, Math.floor(purchaseGross * 5) + 100);
-    if (price(to) < brackets[i].fromGross || from > to) continue;
-    if (!(await ok(price(to)))) continue;
-    let lo = from, hi = to;
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (await ok(price(mid))) hi = mid; else lo = mid + 1;
-    }
-    const p = price(lo);
-    const result = (await ok(p))!;
-    return { priceGross: p, commissionGross: cache.get(p)!, result, requiredMarginPct: requiredMargin(p, thresholds), checks: cache.size };
-  }
-  return null;
+  const s = await lowestPrice99({ purchaseGross, commissionAt, deliveryFeeGross, thresholds });
+  return s && { ...s, checks: cache.size };
 }

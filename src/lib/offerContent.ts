@@ -13,7 +13,8 @@ export type OfferContent = z.infer<typeof OfferContentSchema>;
 
 export type Issue = { field: string; message: string };
 
-const FORBIDDEN_TITLE_WORDS = /\b(ZESTAW\w*|HIT|BESTSELLER|PROMOCJA|NOWOŚĆ|SUPER|MEGA|IDEALN\w*)\b/u;
+// Granice słowa przez \p{L}/\p{N}, bo \b zna tylko ASCII i nie wykrywał NOWOŚĆ (Ś, Ć). SUPERMOCNA nie jest zakazane.
+const FORBIDDEN_TITLE_WORDS = /(?<![\p{L}\p{N}])(ZESTAW\p{L}*|HIT|BESTSELLER|PROMOCJA|NOWOŚĆ|SUPER|MEGA|IDEALN\p{L}*)(?![\p{L}\p{N}])/u;
 const EMOJI = /\p{Extended_Pictographic}/gu;
 const sentences = (t: string) => t.split(/[.!?…]+(?:\s|$)/u).map((s) => s.trim()).filter((s) => s.length > 1);
 
@@ -137,7 +138,7 @@ export type DescriptionSection = { items: ({ type: 'TEXT'; content: string } | {
 
 /** Tytuł, potem 4 wiersze: korzyści 1–2 + zdjęcie 1, korzyści 3–4 + zdjęcie 2, specyfikacja + zdjęcie 3, FAQ + zdjęcie 4. */
 export function buildDescriptionRows(c: OfferContent) {
-  const benefit = (b: OfferContent['benefits'][number]) => `<h2>${esc(b.heading)}</h2><p>${esc(b.body)}</p>`;
+  const benefit = (b: OfferContent['benefits'][number]) => `<p><b>${esc(b.heading)}</b></p><p>${esc(b.body)}</p>`;
   const spec = `<h2>SPECYFIKACJA TECHNICZNA</h2><ul>${c.specification.map((s) => `<li><b>${esc(s.name)}:</b> ${esc(s.value)}</li>`).join('')}</ul>` +
     (c.packageContents?.length ? `<p><b>Zawartość opakowania:</b></p><ul>${c.packageContents.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : '');
   const faq = `<h2>NAJCZĘŚCIEJ ZADAWANE PYTANIA</h2>${c.faq.map((f, i) => `<p><b>${i + 1}. ${esc(f.question)}</b></p><p>${esc(f.answer)}</p>`).join('')}`;
@@ -151,7 +152,7 @@ export function buildDescriptionRows(c: OfferContent) {
 
 export function buildAllegroDescription(c: OfferContent, imageUrls: (string | null)[]): { sections: DescriptionSection[] } {
   const rows = buildDescriptionRows(c);
-  const sections: DescriptionSection[] = [{ items: [{ type: 'TEXT', content: `<h1>${esc(c.title)}</h1>` }] }];
+  const sections: DescriptionSection[] = [{ items: [{ type: 'TEXT', content: `<h2>${esc(c.title)}</h2>` }] }];
   rows.forEach((html, i) => {
     if (!html) return;
     const url = imageUrls[i];

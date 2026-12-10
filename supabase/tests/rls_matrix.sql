@@ -71,6 +71,26 @@ select public.confirm_image_review('00000000-0000-0000-0000-0000000000d1');
 insert into _results select 'review_valid_after_confirm', private.image_review_valid('00000000-0000-0000-0000-0000000000d1'), '';
 insert into public.draft_images (draft_id, position, storage_path, source) values ('00000000-0000-0000-0000-0000000000d1', 1, 'x/2.jpg', 'upload');
 insert into _results select 'image_change_invalidates_review', not private.image_review_valid('00000000-0000-0000-0000-0000000000d1'), '';
+-- 7b. Inna osoba z dostępem do konta może zmienić kolejność zdjęć, ale nie autora zdjęcia.
+select pg_temp.login('00000000-0000-0000-0000-0000000000a1');
+do $$ declare n int; begin
+  update public.draft_images set position = position + 10 where draft_id = '00000000-0000-0000-0000-0000000000d1';
+  get diagnostics n = row_count;
+  insert into _results values ('colleague_can_reorder_images', n = 2, n || ' rows');
+end $$;
+do $$ begin
+  update public.draft_images set added_by = '00000000-0000-0000-0000-0000000000a1' where draft_id = '00000000-0000-0000-0000-0000000000d1';
+  insert into _results values ('image_author_immutable', false, 'updated');
+exception when others then insert into _results values ('image_author_immutable', true, sqlerrm);
+end $$;
+-- 7c. Obcy nie zmienia zdjęć szkicu.
+select pg_temp.login('00000000-0000-0000-0000-0000000000a4');
+do $$ declare n int; begin
+  update public.draft_images set position = 0 where draft_id = '00000000-0000-0000-0000-0000000000d1';
+  get diagnostics n = row_count;
+  insert into _results values ('outsider_cannot_touch_images', n = 0, n || ' rows');
+end $$;
+select pg_temp.login('00000000-0000-0000-0000-0000000000a3');
 select public.confirm_image_review('00000000-0000-0000-0000-0000000000d1');
 -- 8. Nieaktualne dane (inna cena) są odrzucane.
 do $$ declare u timestamptz; begin

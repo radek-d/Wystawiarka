@@ -1,0 +1,84 @@
+import 'server-only';
+import { cookies } from 'next/headers';
+import { createServerClient } from '@supabase/ssr';
+import { createClient } from '@supabase/supabase-js';
+
+const url = () => process.env.NEXT_PUBLIC_SUPABASE_URL!;
+const publishableKey = () => process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!;
+
+/** Klient w imieniu zalogowanego użytkownika (RLS obowiązuje). */
+export async function supabaseServer() {
+  const store = await cookies();
+  return createServerClient(url(), publishableKey(), {
+    cookies: {
+      getAll: () => store.getAll(),
+      setAll: (list) => {
+        try {
+          list.forEach(({ name, value, options }) => store.set(name, value, options));
+        } catch {
+          // Wywołanie z Server Component: sesję odświeża proxy.ts.
+        }
+      },
+    },
+  });
+}
+
+/** Klient serwisowy (omija RLS). Tylko w kodzie serwera, po własnym sprawdzeniu uprawnień. */
+export function supabaseAdmin() {
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!key) throw new ConfigError('Brak SUPABASE_SERVICE_ROLE_KEY w konfiguracji serwera');
+  return createClient(url(), key, { auth: { persistSession: false, autoRefreshToken: false } });
+}
+
+export class ConfigError extends Error {}
+export class HttpError extends Error {
+  constructor(public status: number, message: string, public code?: string) {
+    super(message);
+  }
+}
+
+export type Session = {
+  userId: string;
+  email: string | undefined;
+  role: 'manager' | 'admin' | 'employee' | null;
+  fullAccess: boolean;
+  accountIds: string[];
+};
+
+/** Bieżący użytkownik z rolą i listą kont Allegro, do których ma dostęp. */
+export async function getSession(): Promise<Session | null> {
+  const sb = await supabaseServer();
+  const { data } = await sb.auth.getClaims();
+  const userId = data?.claims?.sub;
+  if (!userId) return null;
+  const [{ data: m }, { data: acc }] = await Promise.all([
+    sb.from('team_memberships').select('role').eq('user_id', userId).maybeSingle(),
+    sb.from('account_access').select('allegro_account_id').eq('user_id', userId),
+  ]);
+  const role = (m?.role ?? null) as Session['role'];
+  return {
+    userId,
+    email: data.claims.email as string | undefined,
+    role,
+    fullAccess: role === 'manager' || role === 'admin',
+    accountIds: role ? (acc ?? []).map((a) => a.allegro_account_id) : [],
+  };
+}
+
+/** Wymaga zalogowania i członkostwa; opcjonalnie dostępu do konta i pełnych uprawnień. */
+export async function requireSession(opts: { accountId?: string; fullAccess?: boolean } = {}) {
+  const s = await getSession();
+  if (!s) throw new HttpError(401, 'Zaloguj się ponownie');
+  if (!s.role) throw new HttpError(403, 'Konto nie należy do zespołu');
+  if (opts.accountId && !s.accountIds.includes(opts.accountId)) throw new HttpError(403, 'Brak dostępu do tego konta Allegro');
+  if (opts.fullAccess && !s.fullAccess) throw new HttpError(403, 'Ta operacja wymaga roli szefostwa lub administratora');
+  return s;
+}
+
+/** Wspólna obsługa błędów w Route Handlers: czytelny komunikat, bez szczegółów technicznych dla klienta. */
+export function errorResponse(e: unknown) {
+  if (e instanceof HttpError) return Response.json({ error: e.message, code: e.code }, { status: e.status });
+  if (e instanceof ConfigError) return Response.json({ error: e.message, code: 'CONFIG' }, { status: 503 });
+  console.error(e instanceof Error ? e.message : e);
+  return Response.json({ error: 'Nieoczekiwany błąd serwera' }, { status: 500 });
+}

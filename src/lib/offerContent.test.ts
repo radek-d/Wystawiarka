@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest';
+import { buildAllegroDescription, parseWritingBlocks, validateOfferContent, type OfferContent } from './offerContent';
+
+const SAMPLE = `:::writing{id="11111"}
+WYKRYWACZ METALU DLA DZIECI Z SONDĄ WODOODPORNĄ I DŹWIĘKOWĄ SYGNALIZACJĄ
+:::
+
+:::writing{id="22222"}
+**🧲 POSZUKIWANIE MONET**
+Wykrywacz reaguje na metalowe przedmioty ukryte w ziemi. Sygnał dźwiękowy informuje o znalezisku. Dziecko szybko uczy się obsługi.
+
+**🌊 PRACA PRZY WODZIE**
+Sonda jest wodoodporna. Można szukać przy brzegu. Zabawa trwa także na plaży.
+:::
+
+:::writing{id="33333"}
+**📏 REGULOWANA DŁUGOŚĆ**
+Drążek można wydłużyć. Urządzenie rośnie razem z dzieckiem. Wygodny uchwyt pewnie leży w dłoni.
+
+**🔋 PROSTE ZASILANIE**
+Wystarczą zwykłe baterie. Wymiana zajmuje chwilę. Urządzenie jest gotowe do pracy od razu.
+:::
+
+:::writing{id="44444"}
+## **SPECYFIKACJA TECHNICZNA**
+- **Wiek:** od 8 lat
+- **Zasilanie:** 2 baterie AA
+
+**Zawartość opakowania:**
+- Wykrywacz
+- Instrukcja
+:::
+
+:::writing{id="55555"}
+## **NAJCZĘŚCIEJ ZADAWANE PYTANIA**
+**1. Czy sonda jest wodoodporna?**
+
+Tak, sonda jest wodoodporna.
+
+**2. Jakie baterie są potrzebne?**
+
+Dwie baterie AA.
+:::`;
+
+describe('parser 5 bloków writing', () => {
+  it('poprawne bloki → struktura zgodna z regułami', () => {
+    const r = parseWritingBlocks(SAMPLE);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.content.benefits).toHaveLength(4);
+    expect(r.content.specification).toEqual([{ name: 'Wiek', value: 'od 8 lat' }, { name: 'Zasilanie', value: '2 baterie AA' }]);
+    expect(r.content.packageContents).toEqual(['Wykrywacz', 'Instrukcja']);
+    expect(r.content.faq).toHaveLength(2);
+    expect(r.content.faq[0].answer).toBe('Tak, sonda jest wodoodporna.');
+    expect(validateOfferContent(r.content)).toEqual([]);
+  });
+
+  it('odrzuca 4 bloki', () => {
+    const four = SAMPLE.slice(0, SAMPLE.lastIndexOf(':::writing'));
+    expect(parseWritingBlocks(four)).toMatchObject({ ok: false });
+  });
+
+  it('wykrywa tytuł 76 znaków', () => {
+    const r = parseWritingBlocks(SAMPLE.replace(/WYKRYWACZ[^\n]+/, 'A'.repeat(70) + ' BCDEF'));
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(validateOfferContent(r.content).some((i) => i.field === 'title' && i.message.includes('76'))).toBe(true);
+  });
+});
+
+describe('walidacja treści', () => {
+  const base = (): OfferContent => {
+    const r = parseWritingBlocks(SAMPLE);
+    if (!r.ok) throw new Error();
+    return r.content;
+  };
+  it('wymaga jednego emoji w nagłówku', () => {
+    const c = base();
+    c.benefits[0].heading = 'POSZUKIWANIE MONET';
+    expect(validateOfferContent(c).map((i) => i.field)).toContain('benefits.0');
+  });
+  it('wymaga 3 zdań', () => {
+    const c = base();
+    c.benefits[1].body = 'Jedno zdanie. Drugie.';
+    expect(validateOfferContent(c).map((i) => i.field)).toContain('benefits.1');
+  });
+  it('blokuje markę, Amazon, słowo ZESTAW i małe litery w tytule', () => {
+    const c = base();
+    c.title = 'Zestaw wykrywacz';
+    c.faq[0].answer = 'Kupione na Amazon, marka Acme.';
+    const fields = validateOfferContent(c, { brand: 'Acme' }).map((i) => i.message);
+    expect(fields.join('|')).toMatch(/wielkimi/);
+    expect(fields.join('|')).toMatch(/zakazane/);
+    expect(fields.join('|')).toMatch(/Amazon/);
+    expect(fields.join('|')).toMatch(/Acme/);
+  });
+});
+
+describe('opis Allegro', () => {
+  it('tytuł + 4 wiersze obraz/tekst, HTML escapowany', () => {
+    const r = parseWritingBlocks(SAMPLE);
+    if (!r.ok) throw new Error();
+    r.content.faq[0].question = 'A <b>x</b>?';
+    const d = buildAllegroDescription(r.content, ['u1', 'u2', 'u3', null]);
+    expect(d.sections).toHaveLength(5);
+    expect(d.sections[1].items[0]).toEqual({ type: 'IMAGE', url: 'u1' });
+    expect(d.sections[4].items).toHaveLength(1);
+    expect(JSON.stringify(d)).toContain('&lt;b&gt;x&lt;/b&gt;');
+  });
+});

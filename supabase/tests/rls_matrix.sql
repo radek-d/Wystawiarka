@@ -1,0 +1,125 @@
+﻿-- Test macierzy uprawnień (RLS + funkcje akceptacji). Uruchamiany w transakcji wycofywanej na końcu:
+-- nie zostawia użytkowników ani danych. Wynik: tabela _results (test, ok, detail).
+begin;
+create temp table _results (test text, ok boolean, detail text) on commit drop;
+grant all on _results to authenticated;
+
+-- Użytkownicy testowi: manager, admin, pracownica z dostępem tylko do Tomify.
+insert into auth.users (id, email, aud, role) values
+  ('00000000-0000-0000-0000-0000000000a1', 'manager@example.test', 'authenticated', 'authenticated'),
+  ('00000000-0000-0000-0000-0000000000a2', 'admin@example.test', 'authenticated', 'authenticated'),
+  ('00000000-0000-0000-0000-0000000000a3', 'karolina@example.test', 'authenticated', 'authenticated'),
+  ('00000000-0000-0000-0000-0000000000a4', 'obcy@example.test', 'authenticated', 'authenticated');
+insert into public.team_memberships values
+  ('00000000-0000-0000-0000-0000000000a1', 'manager'),
+  ('00000000-0000-0000-0000-0000000000a2', 'admin'),
+  ('00000000-0000-0000-0000-0000000000a3', 'employee');
+insert into public.account_access
+  select u, a.id from public.allegro_accounts a,
+    unnest(array['00000000-0000-0000-0000-0000000000a1','00000000-0000-0000-0000-0000000000a2']::uuid[]) u;
+insert into public.account_access select '00000000-0000-0000-0000-0000000000a3', id from public.allegro_accounts where code = 'tomify';
+
+create function pg_temp.login(uid text) returns void language sql as $$
+  select set_config('role', 'authenticated', true),
+         set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated')::text, true);
+$$;
+create function pg_temp.logout() returns void language sql as $$ select set_config('role', 'postgres', true) $$;
+
+select set_config('test.movimento', (select id::text from public.allegro_accounts where code = 'movimento'), true);
+-- 1. Pracownica widzi tylko Tomify.
+select pg_temp.login('00000000-0000-0000-0000-0000000000a3');
+insert into _results select 'employee_sees_one_account', count(*) = 1, count(*)::text from public.allegro_accounts;
+-- 2. Pracownica nie może zmienić roli.
+do $$ declare n int; begin
+  update public.team_memberships set role = 'admin' where user_id = '00000000-0000-0000-0000-0000000000a3';
+  get diagnostics n = row_count;
+  insert into _results values ('employee_cannot_change_role', n = 0, n || ' rows');
+end $$;
+-- 3. Pracownica nie może utworzyć szkicu na Movimento.
+do $$ begin
+  insert into public.drafts (allegro_account_id) values (current_setting('test.movimento')::uuid);
+  insert into _results values ('employee_no_draft_other_account', false, 'insert passed');
+exception when others then insert into _results values ('employee_no_draft_other_account', true, sqlerrm);
+end $$;
+-- 4. Pracownica tworzy szkic na Tomify, ale nie może ustawić APPROVED ani numeru oferty.
+insert into public.drafts (id, allegro_account_id, title, status)
+  select '00000000-0000-0000-0000-0000000000d1', id, 'TEST', 'DRAFT' from public.allegro_accounts where code = 'tomify';
+insert into _results values ('employee_creates_draft', true, 'ok');
+do $$ begin
+  update public.drafts set status = 'APPROVED' where id = '00000000-0000-0000-0000-0000000000d1';
+  insert into _results values ('employee_cannot_self_approve', false, 'update passed');
+exception when others then insert into _results values ('employee_cannot_self_approve', true, sqlerrm);
+end $$;
+-- 5. Pracownica nie może usunąć szkicu (brak polityki usuwania dla employee).
+do $$ declare n int; begin
+  delete from public.drafts where id = '00000000-0000-0000-0000-0000000000d1';
+  get diagnostics n = row_count;
+  insert into _results values ('employee_cannot_delete', n = 0, n || ' rows');
+end $$;
+-- 6. Akceptacja bez przeglądu zdjęć jest odrzucana.
+update public.drafts set status = 'PENDING_APPROVAL', content = '{}', category_id = '1', category_confirmed = true,
+  calculation = '{}', purchase_gross = 10, price_gross = 99.99 where id = '00000000-0000-0000-0000-0000000000d1';
+do $$ declare u timestamptz; begin
+  select updated_at into u from public.drafts where id = '00000000-0000-0000-0000-0000000000d1';
+  perform public.approve_draft('00000000-0000-0000-0000-0000000000d1', u, 99.99);
+  insert into _results values ('approve_requires_image_review', false, 'approved');
+exception when others then insert into _results values ('approve_requires_image_review', sqlerrm like '%przegl%', sqlerrm);
+end $$;
+-- 7. Zdjęcie + przegląd, potem zmiana zestawu unieważnia przegląd.
+insert into public.draft_images (draft_id, position, storage_path, source) values ('00000000-0000-0000-0000-0000000000d1', 0, 'x/1.jpg', 'upload');
+select public.confirm_image_review('00000000-0000-0000-0000-0000000000d1');
+insert into _results select 'review_valid_after_confirm', private.image_review_valid('00000000-0000-0000-0000-0000000000d1'), '';
+insert into public.draft_images (draft_id, position, storage_path, source) values ('00000000-0000-0000-0000-0000000000d1', 1, 'x/2.jpg', 'upload');
+insert into _results select 'image_change_invalidates_review', not private.image_review_valid('00000000-0000-0000-0000-0000000000d1'), '';
+select public.confirm_image_review('00000000-0000-0000-0000-0000000000d1');
+-- 8. Nieaktualne dane (inna cena) są odrzucane.
+do $$ declare u timestamptz; begin
+  select updated_at into u from public.drafts where id = '00000000-0000-0000-0000-0000000000d1';
+  perform public.approve_draft('00000000-0000-0000-0000-0000000000d1', u, 89.99);
+  insert into _results values ('approve_rejects_stale_price', false, 'approved');
+exception when others then insert into _results values ('approve_rejects_stale_price', sqlerrm like 'STALE%', sqlerrm);
+end $$;
+-- 9. Nieaktualny znacznik wersji jest odrzucany.
+do $$ begin
+  perform public.approve_draft('00000000-0000-0000-0000-0000000000d1', now() - interval '1 day', 99.99);
+  insert into _results values ('approve_rejects_stale_version', false, 'approved');
+exception when others then insert into _results values ('approve_rejects_stale_version', sqlerrm like 'STALE%', sqlerrm);
+end $$;
+-- 10. Poprawna akceptacja przez pracownicę.
+do $$ declare u timestamptz; a uuid; begin
+  select updated_at into u from public.drafts where id = '00000000-0000-0000-0000-0000000000d1';
+  a := public.approve_draft('00000000-0000-0000-0000-0000000000d1', u, 99.99);
+  insert into _results values ('employee_approves_complete_draft', a is not null, a::text);
+end $$;
+-- 11. Po akceptacji edycja zablokowana.
+do $$ begin
+  update public.drafts set title = 'ZMIANA' where id = '00000000-0000-0000-0000-0000000000d1';
+  insert into _results values ('approved_draft_locked', false, 'updated');
+exception when others then insert into _results values ('approved_draft_locked', true, sqlerrm);
+end $$;
+-- 12. Pracownica nie czyta tokenów Allegro.
+do $$ begin
+  perform public.get_allegro_tokens((select id from public.allegro_accounts limit 1));
+  insert into _results values ('employee_no_tokens', false, 'read');
+exception when others then insert into _results values ('employee_no_tokens', true, sqlerrm);
+end $$;
+
+-- 13. Obcy (bez członkostwa) nie widzi nic.
+select pg_temp.login('00000000-0000-0000-0000-0000000000a4');
+insert into _results select 'outsider_sees_no_accounts', count(*) = 0, count(*)::text from public.allegro_accounts;
+insert into _results select 'outsider_sees_no_drafts', count(*) = 0, count(*)::text from public.drafts;
+
+-- 14. Manager i admin: identyczny zakres (oba konta, zmiana ról, usuwanie szkicu).
+select pg_temp.login('00000000-0000-0000-0000-0000000000a1');
+insert into _results select 'manager_sees_both', count(*) = 2, count(*)::text from public.allegro_accounts;
+select pg_temp.login('00000000-0000-0000-0000-0000000000a2');
+insert into _results select 'admin_sees_both', count(*) = 2, count(*)::text from public.allegro_accounts;
+do $$ declare n int; begin
+  update public.team_memberships set role = 'employee' where user_id = '00000000-0000-0000-0000-0000000000a3';
+  get diagnostics n = row_count;
+  insert into _results values ('admin_can_change_role', n = 1, n || ' rows');
+end $$;
+
+select pg_temp.logout();
+-- Wyjątek na końcu wycofuje całą transakcję i niesie wyniki.
+do $$ begin raise exception 'RESULTS %', (select json_agg(r order by r.test) from _results r); end $$;

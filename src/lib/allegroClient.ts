@@ -7,6 +7,8 @@ import { ConfigError, HttpError, supabaseAdmin } from '@/lib/supabase';
 export type AllegroAccountRow = { id: string; code: string; name: string; app_slot: number; environment: 'sandbox' | 'production' };
 
 const MEDIA = 'application/vnd.allegro.public.v1+json';
+// Allegro wymaga identyfikacji aplikacji w nagłówku User-Agent (ciąg z generatora Allegro).
+const UA = () => ({ 'User-Agent': process.env.ALLEGRO_USER_AGENT || 'WystawiarkaOfert/1.0.0 (+https://github.com/radek-d/Wystawiarka)' });
 
 export function hosts(env: AllegroAccountRow['environment']) {
   const base = env === 'sandbox' ? 'allegro.pl.allegrosandbox.pl' : 'allegro.pl';
@@ -61,7 +63,7 @@ async function tokenRequest(acc: AllegroAccountRow, body: Record<string, string>
     method: 'POST',
     headers: {
       Authorization: `Basic ${Buffer.from(`${app.id}:${app.secret}`).toString('base64')}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
+      'Content-Type': 'application/x-www-form-urlencoded', ...UA(),
     },
     body: new URLSearchParams(body),
   });
@@ -84,7 +86,7 @@ export async function completeAuthorization(state: string, code: string, userId:
   const acc = await loadAccount(st.allegro_account_id);
   const app = appConfig(acc.app_slot);
   const tok = await tokenRequest(acc, { grant_type: 'authorization_code', code, redirect_uri: app.redirect, code_verifier: st.code_verifier });
-  const me = await fetch(`${hosts(acc.environment).api}/me`, { headers: { Authorization: `Bearer ${tok.access_token}`, Accept: MEDIA } })
+  const me = await fetch(`${hosts(acc.environment).api}/me`, { headers: { Authorization: `Bearer ${tok.access_token}`, Accept: MEDIA, ...UA() } })
     .then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const { error } = await admin.rpc('store_allegro_tokens', {
     acc: acc.id, access_token: tok.access_token, refresh_token: tok.refresh_token,
@@ -162,7 +164,7 @@ export async function allegro<T = unknown>(accountId: string, path: string, o: C
       res = await fetch(url, {
         method: o.method ?? 'GET',
         headers: {
-          Authorization: `Bearer ${token}`, Accept: MEDIA, 'Accept-Language': 'pl-PL',
+          Authorization: `Bearer ${token}`, Accept: MEDIA, 'Accept-Language': 'pl-PL', ...UA(),
           ...(o.body !== undefined ? { 'Content-Type': MEDIA } : {}), ...o.headers,
         },
         body: o.raw ?? (o.body !== undefined ? JSON.stringify(o.body) : undefined),

@@ -1,0 +1,115 @@
+'use client';
+// Formularz parametrów zbudowany z definicji kategorii Allegro (typy, słowniki, jednostki, wymagalność)
+// z podpowiedziami Claude potwierdzonymi fragmentem źródła. Wpisane wartości mają pierwszeństwo.
+import { useEffect, useMemo, useState } from 'react';
+import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Missing, Pill } from '@/components/common';
+import type { AllegroParameter } from '@/lib/allegroClient';
+import { checkParam, missingRequired, type ParamValue } from '@/lib/allegroParams';
+import { api, ApiError } from '@/lib/clientApi';
+import { factsToText, type ProductFacts } from '@/lib/offerContent';
+
+export function DynamicParameters({ accountId, draftId, categoryId, facts, value, onChange, editable }: {
+  accountId: string; draftId: string | null; categoryId: string; facts: ProductFacts;
+  value: ParamValue[]; onChange: (v: ParamValue[]) => void; editable: boolean;
+}) {
+  const [defs, setDefs] = useState<AllegroParameter[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [rejected, setRejected] = useState<{ name: string; error: string }[]>([]);
+  const [showOptional, setShowOptional] = useState(false);
+
+  const fetchDefs = () =>
+    api<{ parameters?: AllegroParameter[] }>(`/api/allegro/categories?account=${accountId}&id=${categoryId}&parameters=1`)
+      .then((r) => setDefs(r.parameters ?? []))
+      .catch((e) => setError(e instanceof ApiError ? e.message : 'Nie udało się pobrać parametrów kategorii'));
+  const load = () => { setError(null); fetchDefs(); };
+  useEffect(() => { fetchDefs(); }, [accountId, categoryId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const byId = useMemo(() => new Map(value.map((v) => [v.id, v])), [value]);
+  const put = (v: ParamValue | null, id: string) => onChange([...value.filter((x) => x.id !== id), ...(v ? [v] : [])]);
+
+  const missing = defs ? missingRequired(defs, value) : [];
+  const required = defs?.filter((d) => d.required) ?? [];
+  const optional = defs?.filter((d) => !d.required) ?? [];
+
+  async function suggest() {
+    if (!defs) return;
+    setBusy(true);
+    try {
+      const filled = value.filter((v) => v.valuesIds?.length || v.values?.some((x) => x.trim())).map((v) => v.id);
+      const r = await api<{ suggestions: (ParamValue & { name: string })[]; rejected: { name: string; error: string }[] }>('/api/ai/suggest-parameters',
+        { json: { account: accountId, categoryId, facts: factsToText(facts), filledIds: filled, draftId } });
+      const add = r.suggestions.filter((s) => !filled.includes(s.id)).map(({ name: _n, ...s }) => s); // eslint-disable-line @typescript-eslint/no-unused-vars
+      onChange([...value.filter((v) => !add.some((a) => a.id === v.id)), ...add]);
+      setRejected(r.rejected);
+      toast.success(`Uzupełniono ${add.length} parametrów — sprawdź je i zweryfikuj źródła`);
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : 'Podpowiedź parametrów nie powiodła się');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const field = (d: AllegroParameter) => {
+    const v = byId.get(d.id);
+    const id = `p-${d.id}`;
+    const err = errors[d.id];
+    const validate = (input: { valueId?: string | null; value?: string | null }) => {
+      if (!input.valueId && !input.value) { put(null, d.id); setErrors((e) => ({ ...e, [d.id]: '' })); return; }
+      const r = checkParam(d, input);
+      if (r.ok) { put({ ...r.value, origin: 'user' }, d.id); setErrors((e) => ({ ...e, [d.id]: '' })); }
+      else setErrors((e) => ({ ...e, [d.id]: r.error }));
+    };
+    return (
+      <div key={d.id}>
+        <Label htmlFor={id} className="flex items-center gap-1.5">
+          {d.name}{d.unit && <span className="text-muted-foreground">({d.unit})</span>}{d.required && <span className="text-bad" aria-label="wymagane">*</span>}
+          {v?.origin === 'ai' && <Pill tone="info" className="ml-1">Claude</Pill>}
+        </Label>
+        {d.type === 'dictionary' ? (
+          <select id={id} disabled={!editable} value={v?.valuesIds?.[0] ?? ''} aria-invalid={!!err}
+            className="mt-1 h-8 w-full rounded-lg border border-input bg-background px-2 text-sm"
+            onChange={(e) => validate({ valueId: e.target.value || null })}>
+            <option value="">— wybierz —</option>
+            {(d.dictionary ?? []).map((o) => <option key={o.id} value={o.id}>{o.value}</option>)}
+          </select>
+        ) : (
+          <Input id={id} disabled={!editable} defaultValue={v?.values?.[0] ?? ''} key={v?.values?.[0] ?? ''} aria-invalid={!!err}
+            inputMode={d.type === 'string' ? undefined : 'decimal'} onBlur={(e) => validate({ value: e.target.value })} className="mt-1" />
+        )}
+        {err && <p className="mt-1 text-xs text-bad">{err}</p>}
+        {v?.origin === 'ai' && v.source && <p className="mt-0.5 text-xs text-muted-foreground">Źródło: „{v.source}”</p>}
+      </div>
+    );
+  };
+
+  return (
+    <section className="space-y-3 rounded-xl border bg-background p-4" aria-labelledby="par-h">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 id="par-h" className="mr-auto font-medium">4. Parametry</h2>
+        <Button size="sm" variant="outline" onClick={suggest} disabled={!editable || busy || !defs}>{busy ? 'Analiza…' : 'Podpowiedz parametry'}</Button>
+      </div>
+      {error && <p role="alert" className="text-sm text-bad">{error} <Button size="xs" variant="link" onClick={load}>Ponów</Button></p>}
+      {!defs && !error && <p className="text-sm text-muted-foreground">Wczytywanie wymagań kategorii…</p>}
+      {defs && missing.length > 0 && <Missing>{missing.map((m) => m.name).join(', ')}</Missing>}
+      {rejected.length > 0 && (
+        <details className="text-xs text-muted-foreground"><summary>Odrzucone podpowiedzi ({rejected.length})</summary>
+          <ul>{rejected.map((r, n) => <li key={n}>{r.name}: {r.error}</li>)}</ul></details>
+      )}
+      <div className="grid gap-3 sm:grid-cols-2">{required.map(field)}</div>
+      {optional.length > 0 && (
+        <>
+          <Button size="sm" variant="ghost" onClick={() => setShowOptional((s) => !s)}>
+            {showOptional ? 'Ukryj parametry opcjonalne' : `Pokaż parametry opcjonalne (${optional.length})`}
+          </Button>
+          {showOptional && <div className="grid gap-3 sm:grid-cols-2">{optional.map(field)}</div>}
+        </>
+      )}
+    </section>
+  );
+}

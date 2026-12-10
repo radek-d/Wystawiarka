@@ -20,5 +20,6 @@ export default async function ListerPage({ searchParams }: { searchParams: Promi
   }
   const account = draft ? accounts.find((a) => a.id === draft.allegro_account_id) : current;
   if (!account) return <EmptyState title="Brak konta Allegro">Nie masz dostępu do żadnego konta Allegro. Poproś administratora o dostęp.</EmptyState>;
-  return <ListerClient key={draft?.id ?? `new-${account.id}`} account={account} draft={draft} viewAccountId={current?.id ?? null} />;
+  return <ListerClient key={draft?.id ?? `new-${account.id}`} account={account} draft={draft} viewAccountId={current?.id ?? null}
+    aiEnabled={!!process.env.ANTHROPIC_API_KEY} />;
 }

@@ -12,8 +12,8 @@ import { checkParam, missingRequired, type ParamValue } from '@/lib/allegroParam
 import { api, ApiError } from '@/lib/clientApi';
 import { factsToText, type ProductFacts } from '@/lib/offerContent';
 
-export function DynamicParameters({ accountId, draftId, categoryId, facts, value, onChange, editable }: {
-  accountId: string; draftId: string | null; categoryId: string; facts: ProductFacts;
+export function DynamicParameters({ aiEnabled, accountId, draftId, categoryId, facts, value, onChange, editable }: {
+  aiEnabled: boolean; accountId: string; draftId: string | null; categoryId: string; facts: ProductFacts;
   value: ParamValue[]; onChange: (v: ParamValue[]) => void; editable: boolean;
 }) {
   const [defs, setDefs] = useState<AllegroParameter[] | null>(null);
@@ -92,7 +92,7 @@ export function DynamicParameters({ accountId, draftId, categoryId, facts, value
     <section className="space-y-3 rounded-xl border bg-background p-4" aria-labelledby="par-h">
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="par-h" className="mr-auto font-medium">4. Parametry</h2>
-        <Button size="sm" variant="outline" onClick={suggest} disabled={!editable || busy || !defs}>{busy ? 'Analiza…' : 'Podpowiedz parametry'}</Button>
+        {aiEnabled && <Button size="sm" variant="outline" onClick={suggest} disabled={!editable || busy || !defs}>{busy ? 'Analiza…' : 'Podpowiedz parametry'}</Button>}
       </div>
       {error && <p role="alert" className="text-sm text-bad">{error} <Button size="xs" variant="link" onClick={load}>Ponów</Button></p>}
       {!defs && !error && <p className="text-sm text-muted-foreground">Wczytywanie wymagań kategorii…</p>}

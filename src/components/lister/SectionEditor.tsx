@@ -14,8 +14,8 @@ const EMPTY: OfferContent = {
   title: '', benefits: Array.from({ length: 4 }, () => ({ heading: '', body: '' })), specification: [], faq: [],
 };
 
-export function SectionEditor({ facts, draftId, content, onChange, editable }: {
-  facts: ProductFacts; draftId: string | null; content: OfferContent | null; onChange: (c: OfferContent) => void; editable: boolean;
+export function SectionEditor({ aiEnabled, facts, draftId, content, onChange, editable }: {
+  aiEnabled: boolean; facts: ProductFacts; draftId: string | null; content: OfferContent | null; onChange: (c: OfferContent) => void; editable: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -62,11 +62,16 @@ export function SectionEditor({ facts, draftId, content, onChange, editable }: {
     <section className="space-y-3 rounded-xl border bg-background p-4" aria-labelledby="content-h">
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="content-h" className="mr-auto font-medium">2. Tytuł i opis</h2>
-        <Button size="sm" onClick={() => generate()} disabled={!editable || busy}>{busy ? 'Generowanie…' : 'Generuj z Claude'}</Button>
-        {content && <Button size="sm" variant="outline" onClick={() => generate(true)} disabled={!editable || busy}>Generuj ponownie</Button>}
-        <Button size="sm" variant="outline" onClick={copyPrompt} disabled={!editable}>Kopiuj prompt do Claude Chat</Button>
-        <Button size="sm" variant="ghost" onClick={() => setPaste(paste === null ? '' : null)} disabled={!editable}>Wklej wynik z czatu</Button>
+        {/* Trybem głównym jest Claude Chat na koncie użytkownika; generowanie przez API tylko gdy skonfigurowano klucz. */}
+        <Button size="sm" variant={aiEnabled ? 'outline' : 'default'} onClick={copyPrompt} disabled={!editable}>Kopiuj prompt do Claude Chat</Button>
+        <Button size="sm" variant="outline" onClick={() => setPaste(paste === null ? '' : null)} disabled={!editable}>Wklej wynik z czatu</Button>
+        {aiEnabled && <Button size="sm" variant="ghost" onClick={() => generate(!!content)} disabled={!editable || busy}>{busy ? 'Generowanie…' : content ? 'Generuj ponownie przez API' : 'Generuj przez API'}</Button>}
       </div>
+      {!content && paste === null && (
+        <p className="text-xs text-muted-foreground">
+          Skopiuj prompt, wklej go w Claude Chat na swoim koncie, a odpowiedź (5 bloków) wklej z powrotem przyciskiem „Wklej wynik z czatu”. Treść możesz też wpisać ręcznie poniżej.
+        </p>
+      )}
       {aiError && <p role="alert" className="rounded-md border border-warn/30 bg-warn-soft p-2 text-sm text-warn">{aiError} Treść w edytorze nie została zmieniona.</p>}
 
       {paste !== null && (

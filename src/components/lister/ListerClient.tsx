@@ -28,7 +28,7 @@ export type DraftRecord = {
 
 const EDITABLE = ['DRAFT', 'PENDING_APPROVAL', 'NEEDS_FIX', 'ERROR'];
 
-export function ListerClient({ account, draft, viewAccountId }: { account: Account; draft: DraftRecord | null; viewAccountId: string | null }) {
+export function ListerClient({ account, draft, viewAccountId, aiEnabled }: { account: Account; draft: DraftRecord | null; viewAccountId: string | null; aiEnabled: boolean }) {
   const router = useRouter();
   const [draftId, setDraftId] = useState<string | null>(draft?.id ?? null);
   const [status, setStatus] = useState(draft?.status ?? null);
@@ -123,11 +123,11 @@ export function ListerClient({ account, draft, viewAccountId }: { account: Accou
 
         <main className="order-2 min-w-0 space-y-4">
           <SourcePanel value={source} onChange={mark(setSource)} editable={editable} draftId={draftId} />
-          <SectionEditor facts={facts} draftId={draftId} content={content} onChange={mark(setContent)} editable={editable} />
+          <SectionEditor aiEnabled={aiEnabled} facts={facts} draftId={draftId} content={content} onChange={mark(setContent)} editable={editable} />
           <CategoryPicker accountId={account.id} draftId={draftId} title={content?.title || source.facts.title || ''} facts={facts}
             value={category} onChange={mark(setCategory)} editable={editable} />
           {category?.confirmed && (
-            <DynamicParameters accountId={account.id} draftId={draftId} categoryId={category.id} facts={facts}
+            <DynamicParameters aiEnabled={aiEnabled} accountId={account.id} draftId={draftId} categoryId={category.id} facts={facts}
               value={params} onChange={mark(setParams)} editable={editable} />
           )}
         </main>

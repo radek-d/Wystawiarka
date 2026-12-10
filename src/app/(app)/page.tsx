@@ -15,7 +15,7 @@ const REASON: Record<string, string> = {
 /** Kolejka „Wymaga Twojej uwagi” (pierwsza wersja: sprawy ze szkiców; alerty marży dojdą w etapie synchronizacji). */
 export default async function Dashboard() {
   const { current } = await getWorkspace();
-  if (!current) return <EmptyState title="Brak konta Allegro">Poproś administratora o dostęp do konta Tomify lub Movimento.</EmptyState>;
+  if (!current) return <EmptyState title="Brak konta Allegro">Poproś administratora o dostęp do konta Mikiseller lub Tomify.</EmptyState>;
   const sb = await supabaseServer();
   const { data: drafts } = await sb.from('drafts')
     .select('id, status, title, last_error, updated_at, category_confirmed, profiles!drafts_created_by_fkey(full_name, email)')

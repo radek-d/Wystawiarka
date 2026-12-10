@@ -9,7 +9,7 @@ const geistMono = Geist_Mono({ variable: '--font-geist-mono', subsets: ['latin',
 
 export const metadata: Metadata = {
   title: { default: 'Wystawiarka', template: '%s · Wystawiarka' },
-  description: 'Panel ofert Allegro dla Tomify i Movimento',
+  description: 'Panel ofert Allegro dla Mikiseller i Tomify',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

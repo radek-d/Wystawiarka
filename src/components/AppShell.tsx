@@ -15,7 +15,7 @@ type Props = {
   children: React.ReactNode;
 };
 
-const ACCOUNT_COLOR: Record<string, string> = { tomify: 'bg-tomify', movimento: 'bg-movimento' };
+const ACCOUNT_COLOR: Record<string, string> = { tomify: 'bg-tomify', mikiseller: 'bg-mikiseller' };
 
 export function AppShell({ accounts, current, user, children }: Props) {
   const pathname = usePathname();

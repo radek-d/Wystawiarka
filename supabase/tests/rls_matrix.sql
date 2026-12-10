@@ -1,4 +1,4 @@
-﻿-- Test macierzy uprawnień (RLS + funkcje akceptacji). Uruchamiany w transakcji wycofywanej na końcu:
+-- Test macierzy uprawnień (RLS + funkcje akceptacji). Uruchamiany w transakcji wycofywanej na końcu:
 -- nie zostawia użytkowników ani danych. Wynik: tabela _results (test, ok, detail).
 begin;
 create temp table _results (test text, ok boolean, detail text) on commit drop;
@@ -25,7 +25,7 @@ create function pg_temp.login(uid text) returns void language sql as $$
 $$;
 create function pg_temp.logout() returns void language sql as $$ select set_config('role', 'postgres', true) $$;
 
-select set_config('test.movimento', (select id::text from public.allegro_accounts where code = 'movimento'), true);
+select set_config('test.movimento', (select id::text from public.allegro_accounts where code = 'mikiseller'), true);
 -- 1. Pracownica widzi tylko Tomify.
 select pg_temp.login('00000000-0000-0000-0000-0000000000a3');
 insert into _results select 'employee_sees_one_account', count(*) = 1, count(*)::text from public.allegro_accounts;

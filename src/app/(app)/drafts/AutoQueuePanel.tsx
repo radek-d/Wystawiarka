@@ -112,15 +112,13 @@ export function useAutoQueueRunner(opts: {
   }, []);
 
   const aiLabel = opts.aiProvider === 'gemini'
-    ? 'Gemini API'
+    ? 'Gemini'
     : opts.aiProvider === 'claude' || opts.aiEnabled
-      ? 'Claude API'
-      : opts.chatgpt === 'ready'
-        ? 'ChatGPT Online'
-        : helperReady
-          ? 'Pomocnik ChatGPT'
-          : 'Brak AI';
-  const aiReady = aiLabel !== 'Brak AI';
+      ? 'Claude'
+      : opts.chatgpt === 'ready' || helperReady
+        ? 'ChatGPT'
+        : 'brak';
+  const aiReady = aiLabel !== 'brak';
 
   const setStage = useCallback(async (draftId: string, meta: AutoQueueMeta) => {
     const step = meta.step.slice(0, 200);
@@ -484,7 +482,7 @@ export function AutoQueuePanel({
         <h2 id="auto-queue-h" className="font-medium">Automatyczna kolejka z linków Amazon</h2>
         <Pill tone="neutral">Konto: {accountName}</Pill>
         <Pill tone={runner.extensionActive ? 'ok' : 'warn'}>
-          {runner.extensionActive ? 'Wtyczka aktywna' : 'Brak wtyczki — tylko odczyt serwerowy'}
+          {runner.extensionActive ? 'Wtyczka aktywna' : 'Brak wtyczki'}
         </Pill>
         {!runner.extensionActive && <a href="/settings/ai#instalacja" className="text-xs underline">Zainstaluj wtyczkę</a>}
         <Pill tone={runner.aiReady ? 'ok' : 'bad'}>AI: {runner.aiLabel}</Pill>
@@ -537,7 +535,7 @@ export function AutoQueuePanel({
 
       {!runner.aiReady && (
         <p className="text-xs text-bad">
-          Brak aktywnego silnika AI — skonfiguruj Gemini API lub Claude API, połącz ChatGPT w Ustawieniach AI albo uruchom lokalnego pomocnika ChatGPT, aby automat mógł generować opisy.
+          Automat nie ma teraz czym pisać opisów. Uruchom pomocnika ChatGPT (zakładka Generowanie ofert) albo poproś administratora o włączenie AI.
         </p>
       )}
     </section>

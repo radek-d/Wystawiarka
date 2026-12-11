@@ -24,7 +24,7 @@ export function InstallLinks() {
         <ol className="list-decimal space-y-0.5 pl-5 text-sm">
           <li>Rozpakuj ZIP do stałego folderu, np. <code>Dokumenty\Wystawiarka-wtyczka</code> (nie usuwaj go potem).</li>
           <li>Otwórz <code>chrome://extensions</code> (Opera GX: <code>opera://extensions</code>) i włącz <b>Tryb dewelopera</b>.</li>
-          <li>Kliknij <b>Załaduj rozpakowane</b> i wybierz rozpakowany folder z plikiem <code>manifest.json</code>.</li>
+          <li>Kliknij <b>Załaduj rozpakowane</b> i wybierz rozpakowany folder.</li>
           <li>Odśwież Wystawiarkę. W Szkicach pojawi się „Wtyczka aktywna”.</li>
         </ol>
         <p className="text-xs text-muted-foreground">Aktualizacja: pobierz ZIP ponownie, rozpakuj do tego samego folderu i kliknij „Odśwież” przy wtyczce.</p>
@@ -32,7 +32,7 @@ export function InstallLinks() {
 
       <div className="space-y-2">
         <h3 className="text-sm font-medium">2. Wtyczka + pomocnik ChatGPT jednym poleceniem (Windows)</h3>
-        <p className="text-sm text-muted-foreground">Instaluje Node.js, pomocnika ChatGPT (autostart) i wtyczkę. Kliknij prawym na Start → Terminal, wklej i naciśnij Enter:</p>
+        <p className="text-sm text-muted-foreground">Instaluje wszystko, czego potrzeba: pomocnika ChatGPT (uruchamia się razem z Windows) i wtyczkę. Kliknij prawym przyciskiem na Start → Terminal, wklej polecenie i naciśnij Enter:</p>
         <div className="flex flex-wrap items-center gap-2">
           <code className="min-w-0 flex-1 overflow-x-auto rounded-md border bg-muted px-2 py-1.5 text-xs whitespace-nowrap">{INSTALL_COMMAND}</code>
           <Button size="sm" variant="outline" onClick={() => { void navigator.clipboard.writeText(INSTALL_COMMAND).then(() => setCopied(true)); }}>

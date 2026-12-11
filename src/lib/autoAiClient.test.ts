@@ -284,8 +284,8 @@ describe('autoAiClient', () => {
       );
     });
 
-    it('autoGenerateOffer throws a Polish configuration error mentioning ChatGPT helper and ANTHROPIC_API_KEY', async () => {
-      await expect(autoGenerateOffer({ facts: sampleFacts, runtime })).rejects.toThrow(/ChatGPT.*ANTHROPIC_API_KEY|ANTHROPIC_API_KEY.*ChatGPT/i);
+    it('autoGenerateOffer throws a plain Polish error pointing to the ChatGPT helper', async () => {
+      await expect(autoGenerateOffer({ facts: sampleFacts, runtime })).rejects.toThrow(/pomocnika ChatGPT/);
       expect(apiMock).not.toHaveBeenCalled();
       expect(helperGenerateMock).not.toHaveBeenCalled();
     });

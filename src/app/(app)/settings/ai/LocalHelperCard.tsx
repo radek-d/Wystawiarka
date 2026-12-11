@@ -12,7 +12,7 @@ export function LocalHelperCard() {
   const [busy, setBusy] = useState(false);
   const pill = status.state === 'checking' ? { tone: 'neutral' as const, label: 'Sprawdzanie…' }
     : status.state === 'offline' ? { tone: 'warn' as const, label: 'Pomocnik nie działa' }
-    : status.state === 'origin_blocked' ? { tone: 'warn' as const, label: 'Strona niedozwolona w pomocniku' }
+    : status.state === 'origin_blocked' ? { tone: 'warn' as const, label: 'Pomocnik wymaga aktualizacji' }
     : status.state === 'disconnected' ? { tone: 'warn' as const, label: 'Niepołączone' }
     : !status.planUsage ? { tone: 'warn' as const, label: 'Brak zgody na użycie planu' }
     : { tone: 'ok' as const, label: 'Połączone' };
@@ -45,26 +45,25 @@ export function LocalHelperCard() {
         <Pill tone={pill.tone}>{pill.label}</Pill>
       </div>
       <p className="text-sm text-muted-foreground">
-        Pomocnik loguje Cię kontem ChatGPT i generuje treść z limitu Twojego planu. Tokeny zostają na tym komputerze — nie trafiają na serwer Wystawiarki.
+        Pomocnik loguje Cię kontem ChatGPT i pisze opisy ofert z limitu Twojego planu. Dane logowania zostają na Twoim komputerze.
       </p>
 
       {status.state === 'offline' && (
         <div className="space-y-2 rounded-md border border-warn/30 bg-warn-soft p-3 text-sm">
-          <p>Uruchom pomocnika w folderze Wystawiarki (wymaga Node.js 24 lub nowszego) i zostaw okno otwarte:</p>
-          <pre className="rounded bg-background p-2 font-mono text-xs">npm run chatgpt-helper</pre>
+          <p>Uruchom pomocnika skrótem <b>„Pomocnik ChatGPT - Wystawiarka”</b> na pulpicie i nie zamykaj jego okna. Jeśli nie masz skrótu, zainstaluj pomocnika w sekcji <a href="#instalacja" className="underline">Instalacja</a> poniżej.</p>
           <Button size="sm" variant="outline" onClick={refresh}>Sprawdź ponownie</Button>
         </div>
       )}
       {status.state === 'origin_blocked' && (
         <div className="space-y-2 rounded-md border border-warn/30 bg-warn-soft p-3 text-sm">
-          <p>{status.message}</p>
+          <p>Pomocnik nie współpracuje jeszcze z tą stroną. Zainstaluj go ponownie poleceniem z sekcji <a href="#instalacja" className="underline">Instalacja</a> poniżej.</p>
           <Button size="sm" variant="outline" onClick={refresh}>Sprawdź ponownie</Button>
         </div>
       )}
       {status.state === 'connected' && (
         <p className="text-sm">
-          Połączone konto: <b>{status.email ?? 'ChatGPT'}</b> · Using ChatGPT plan ·{' '}
-          <a href={status.manageUsageUrl} target="_blank" rel="noreferrer" className="underline">Zarządzaj limitem (Manage usage)</a>
+          Połączone konto: <b>{status.email ?? 'ChatGPT'}</b> · korzysta z Twojego planu ChatGPT ·{' '}
+          <a href={status.manageUsageUrl} target="_blank" rel="noreferrer" className="underline">Sprawdź limit planu</a>
         </p>
       )}
       {(status.state === 'disconnected' || status.state === 'connected') && (

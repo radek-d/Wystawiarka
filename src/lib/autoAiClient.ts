@@ -23,7 +23,7 @@ function pickEngine(runtime: AiRuntime): Engine {
 }
 
 const NO_AI_MESSAGE =
-  'Brak skonfigurowanego silnika AI. Połącz pomocnika ChatGPT albo skonfiguruj klucz ANTHROPIC_API_KEY lub GEMINI_API_KEY.';
+  'Automat nie ma teraz czym pisać opisów. Uruchom pomocnika ChatGPT (zakładka Generowanie ofert) albo poproś administratora o włączenie AI.';
 
 type LocalPrepared = {
   status: 'prepared';

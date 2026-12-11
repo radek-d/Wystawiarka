@@ -21,7 +21,7 @@ export default async function ListerPage({ searchParams }: { searchParams: Promi
   const [draftRes, gptRes] = await Promise.all([
     draftId && sb
       ? sb.from('drafts')
-          .select('id, allegro_account_id, status, amazon_url, source_data, title, content, category_id, category_name, category_path, category_confirmed, parameters, price_gross, purchase_gross, purchase_read_at, stock, calculation, last_error, updated_at')
+          .select('id, allegro_account_id, status, amazon_url, source_data, title, content, category_id, category_name, category_path, category_confirmed, parameters, price_gross, purchase_gross, purchase_read_at, stock, calculation, last_error, updated_at, draft_delivery(delivery_date, delivery_text, read_at, checked_at, error)')
           .eq('id', draftId)
           .maybeSingle()
       : Promise.resolve({ data: null }),
@@ -33,7 +33,8 @@ export default async function ListerPage({ searchParams }: { searchParams: Promi
   let draft: DraftRecord | null = null;
   if (draftId) {
     if (!draftRes.data) return <EmptyState title="Nie znaleziono szkicu">Szkic nie istnieje albo nie masz dostępu do jego konta Allegro.</EmptyState>;
-    draft = draftRes.data as DraftRecord;
+    const raw = draftRes.data as unknown as DraftRecord & { draft_delivery: DraftRecord['draft_delivery'] | NonNullable<DraftRecord['draft_delivery']>[] };
+    draft = { ...raw, draft_delivery: Array.isArray(raw.draft_delivery) ? raw.draft_delivery[0] ?? null : raw.draft_delivery };
   }
 
   const g = (gptRes.data as { status: string; plan_usage: boolean }[] | null)?.[0];

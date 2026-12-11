@@ -83,11 +83,11 @@ export function SectionEditor({ aiEnabled, aiProvider, chatgpt, facts, draftId, 
         <Button size="sm" variant="outline" onClick={() => setPaste(paste === null ? '' : null)} disabled={!editable}>Wklej wynik z czatu</Button>
         {planReady && <Button size="sm" onClick={() => generate('chatgpt', !!content)} disabled={!editable || !!busy}>{busy === 'chatgpt' ? 'Generowanie…' : content ? 'Generuj ponownie z ChatGPT' : 'Generuj z ChatGPT'}</Button>}
         {!planReady && helper.state !== 'checking' && <a href="/settings/ai" className="text-xs underline text-muted-foreground">
-          {helper.state === 'origin_blocked' ? `Pomocnik ChatGPT: ${helper.message}` : 'Połącz ChatGPT, aby generować z planu'}</a>}
+          {helper.state === 'origin_blocked' ? 'Pomocnik ChatGPT wymaga aktualizacji' : 'Połącz ChatGPT, aby generować opisy'}</a>}
         {aiEnabled && <Button size="sm" variant={planReady ? 'ghost' : 'default'} onClick={() => generate('generate', !!content)} disabled={!editable || !!busy}>
           {busy === 'generate' ? 'Generowanie…' : content
-            ? `Generuj ponownie przez ${aiProvider === 'gemini' ? 'Gemini API' : 'API'}`
-            : `Generuj przez ${aiProvider === 'gemini' ? 'Gemini API' : 'API'}`}
+            ? `Generuj ponownie z ${aiProvider === 'gemini' ? 'Gemini' : 'Claude'}`
+            : `Generuj z ${aiProvider === 'gemini' ? 'Gemini' : 'Claude'}`}
         </Button>}
       </div>
       {!content && paste === null && (

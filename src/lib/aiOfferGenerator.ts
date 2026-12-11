@@ -20,7 +20,7 @@ export const models = () => ({
 let client: Anthropic | null = null;
 function anthropic() {
   if (!process.env.ANTHROPIC_API_KEY) {
-    throw new ConfigError('Brak klucza ANTHROPIC_API_KEY. Użyj trybu „Kopiuj prompt do Claude Chat” albo poproś administratora o konfigurację.');
+    throw new ConfigError('Generowanie z Claude nie jest włączone. Użyj „Kopiuj prompt do Claude Chat” albo pomocnika ChatGPT.');
   }
   client ??= new Anthropic({ maxRetries: 2, timeout: 120_000 });
   return client;

@@ -10,6 +10,7 @@ import type { Account } from '@/lib/accounts';
 import type { OfferContent, ProductFacts } from '@/lib/offerContent';
 import type { ParamValue } from '@/lib/allegroParams';
 import { saveDraft, type SaveDraftInput } from '@/app/(app)/lister/actions';
+import { saveAmazonDelivery } from '@/app/(app)/drafts/actions';
 import { SourcePanel, type SourceState } from './SourcePanel';
 import { ImageWorkbench } from './ImageWorkbench';
 import { SectionEditor, type ChatgptState } from './SectionEditor';
@@ -24,6 +25,7 @@ export type DraftRecord = {
   category_id: string | null; category_name: string | null; category_path: string | null; category_confirmed: boolean;
   parameters: ParamValue[]; price_gross: number | null; purchase_gross: number | null; purchase_read_at: string | null;
   stock: number; calculation: unknown; last_error: string | null; updated_at: string;
+  draft_delivery?: { delivery_date: string | null; delivery_text: string | null; read_at: string | null; checked_at: string | null; error: string | null } | null;
 };
 
 const EDITABLE = ['DRAFT', 'PENDING_APPROVAL', 'NEEDS_FIX', 'ERROR'];
@@ -39,6 +41,10 @@ export function ListerClient({ account, draft, viewAccountId, aiEnabled, aiProvi
     gallery: draft?.source_data.images ?? [],
     purchaseGross: draft?.purchase_gross != null ? Number(draft.purchase_gross) : null,
     purchaseReadAt: draft?.purchase_read_at ?? null,
+    delivery: draft?.draft_delivery?.read_at || draft?.draft_delivery?.checked_at
+      ? { text: draft.draft_delivery.delivery_text, date: draft.draft_delivery.delivery_date,
+          readAt: (draft.draft_delivery.read_at ?? draft.draft_delivery.checked_at)!, error: draft.draft_delivery.error }
+      : null,
   });
   const [content, setContent] = useState<OfferContent | null>(draft?.content ?? null);
   const [category, setCategory] = useState<PickedCategory | null>(draft?.category_id
@@ -73,6 +79,11 @@ export function ListerClient({ account, draft, viewAccountId, aiEnabled, aiProvi
     setMissing(r.missing);
     if (r.calculationError) toast.warning(`Kalkulacja: ${r.calculationError}`);
     if (!draftId) { setDraftId(r.draftId); router.replace(`/lister?draft=${r.draftId}`, { scroll: false }); }
+    // Termin dostawy odczytany w kreatorze zapisujemy przy szkicu (z niego wynika czas wysyłki w Allegro).
+    if (source.delivery?.pending) {
+      void saveAmazonDelivery({ draftId: r.draftId, deliveryText: source.delivery.text });
+      setSource((s) => (s.delivery ? { ...s, delivery: { ...s.delivery, pending: false } } : s));
+    }
     toast.success(submit ? `Szkic zapisany na koncie ${account.name} i przekazany do akceptacji` : `Zapisano szkic roboczy (${account.name})`);
     return r.draftId;
   }

@@ -33,7 +33,7 @@ let client: GoogleGenAI | null = null;
 function gemini(): GoogleGenAI {
   if (!process.env.GEMINI_API_KEY) {
     throw new ConfigError(
-      'Brak klucza GEMINI_API_KEY. Skonfiguruj GEMINI_API_KEY albo ANTHROPIC_API_KEY, lub użyj pomocnika ChatGPT.',
+      'Generowanie z Gemini nie jest włączone. Użyj pomocnika ChatGPT albo poproś administratora o włączenie AI.',
     );
   }
   client ??= new GoogleGenAI({

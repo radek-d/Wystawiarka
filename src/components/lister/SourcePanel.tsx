@@ -10,6 +10,7 @@ import { DraftStatus, Missing, Pill } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
 import { formatPLN } from '@/lib/pricingCalculator';
 import { isExtensionReady, pingExtension, importViaExtension } from '@/lib/extensionBridge';
+import { daysBetween, deliveryDayLabel, handlingLabel, handlingTimeFor, parseDeliveryDate, warsawDate } from '@/lib/amazonDelivery';
 
 export type SourceState = {
   url: string;
@@ -17,6 +18,8 @@ export type SourceState = {
   gallery: string[];
   purchaseGross: number | null;
   purchaseReadAt: string | null;
+  /** Przewidywana dostawa z amazon.pl; pending = odczytana w kreatorze, jeszcze niezapisana przy szkicu. */
+  delivery: { text: string | null; date: string | null; readAt: string; error?: string | null; pending?: boolean } | null;
 };
 
 type Related = {
@@ -26,7 +29,7 @@ type Related = {
 type ImportResponse = {
   link: { marketplace: string; asin: string; url: string };
   product: null | { title: string; brand: string | null; bullets: string[]; description: string; specs: { name: string; value: string }[];
-    price: number | null; currency: string | null; images: string[]; readAt: string };
+    price: number | null; currency: string | null; images: string[]; readAt: string; deliveryText?: string | null };
   importError: null | { code: string; message: string };
   related: Related;
 };
@@ -67,6 +70,9 @@ export function SourcePanel({ value, onChange, editable, draftId }: { value: Sou
           gallery: p.images,
           purchaseGross: pln ? p.price : value.purchaseGross,
           purchaseReadAt: pln ? p.readAt : value.purchaseReadAt,
+          // undefined = odczyt z serwera albo stara wtyczka bez terminu dostawy: zostaje poprzedni termin.
+          delivery: p.deliveryText === undefined ? value.delivery
+            : { text: p.deliveryText, date: parseDeliveryDate(p.deliveryText, p.readAt), readAt: p.readAt, pending: true },
         });
         setSpecsText(specsToText(p.specs));
         if (!pln) setError(p.price == null ? 'Nie odczytano ceny z karty — wpisz koszt zakupu ręcznie.' : `Cena w walucie ${p.currency} — obsługujemy tylko zakupy w PLN (wpisz koszt ręcznie).`);
@@ -158,8 +164,25 @@ export function SourcePanel({ value, onChange, editable, draftId }: { value: Sou
               {value.purchaseGross != null && <>Koszt {formatPLN(value.purchaseGross)}{value.purchaseReadAt && <>, odczyt {new Date(value.purchaseReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}</>}</>}
             </p>
           </div>
+          <DeliveryLine delivery={value.delivery} />
         </div>
       )}
     </section>
+  );
+}
+
+/** Przewidywana dostawa z amazon.pl i wynikający z niej czas wysyłki w Allegro. */
+function DeliveryLine({ delivery }: { delivery: SourceState['delivery'] }) {
+  if (!delivery) return <p className="text-xs text-muted-foreground">Przewidywana dostawa z Amazona: brak odczytu — kliknij „Importuj dane”.</p>;
+  if (!delivery.date) {
+    return <p className="text-xs text-warn">Przewidywana dostawa z Amazona: {delivery.error ?? 'brak terminu na amazon.pl (produkt może być niedostępny)'}.</p>;
+  }
+  const days = daysBetween(warsawDate(delivery.readAt), delivery.date);
+  return (
+    <p className="text-xs text-muted-foreground">
+      Przewidywana dostawa z Amazona: <b className="text-foreground">{deliveryDayLabel(delivery.date)}</b> ({days === 0 ? 'dziś' : days === 1 ? 'jutro' : `za ${days} dni`})
+      {' '}→ czas wysyłki w Allegro: <b className="text-foreground">{handlingLabel(handlingTimeFor(delivery.date, delivery.readAt))}</b>
+      , odczyt {new Date(delivery.readAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}
+    </p>
   );
 }

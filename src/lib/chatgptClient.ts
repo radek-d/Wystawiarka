@@ -21,7 +21,7 @@ export function chatgptConfig() {
 }
 function config() {
   const c = chatgptConfig();
-  if (!c) throw new ConfigError('Generowanie z ChatGPT nie jest skonfigurowane: aplikacja czeka na zatwierdzenie przez OpenAI (brak OPENAI_OAUTH_CLIENT_ID).');
+  if (!c) throw new ConfigError('Łączenie ChatGPT w Wystawiarce nie jest jeszcze dostępne. Użyj pomocnika ChatGPT (zakładka Generowanie ofert).');
   return c;
 }
 

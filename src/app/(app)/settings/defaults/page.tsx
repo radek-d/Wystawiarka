@@ -35,7 +35,7 @@ export default async function DefaultsPage({ searchParams }: { searchParams: Pro
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-semibold">Ustawienia konta — {current.name}</h1>
-        <p className="text-sm text-muted-foreground">Połączenie z Allegro ({current.environment === 'sandbox' ? 'sandbox' : 'produkcja'}) i wartości domyślne nowych ofert tego konta.</p>
+        <p className="text-sm text-muted-foreground">Połączenie z Allegro{current.environment === 'sandbox' ? ' (konto testowe)' : ''} i wartości domyślne nowych ofert tego konta.</p>
       </div>
       {q.oauth === 'ok' && <p role="status" className="rounded-md border border-ok/30 bg-ok-soft p-2 text-sm text-ok">Konto połączone z Allegro.</p>}
       {q.oauth === 'error' && <p role="alert" className="rounded-md border border-bad/30 bg-bad-soft p-2 text-sm text-bad">{sanitizeQueryMessage(q.message, 'Nie udało się połączyć konta')}</p>}

@@ -6,6 +6,8 @@ import { allegro, AllegroError } from '@/lib/allegroClient';
 import { supabaseAdmin } from '@/lib/supabase';
 
 const PAGE = 1000;
+const SYNC_LEASE_MS = 5 * 60_000;
+const activeSyncs = new Set<string>();
 
 type ListedOffer = { id: string; name: string; primaryImage?: { url?: string } | null; category?: { id: string }; sellingMode?: { price?: { amount: string } }; publication?: { status?: string } };
 type Listing = { offers: ListedOffer[]; totalCount: number };
@@ -52,25 +54,22 @@ async function refreshOffers(account: string, ids: string[]): Promise<number> {
 }
 
 /** Najnowsze zdarzenie ofert konta (bez `from` Allegro zwraca zdarzenia z ostatnich 24 h od najstarszego). */
-async function newestEventId(account: string): Promise<string | null> {
+async function newestEventId(account: string, deadline?: number, maxPages = 100): Promise<string | null> {
   let last: string | null = null;
-  for (;;) {
+  for (let page = 0; page < maxPages; page++) {
+    if (deadline !== undefined && Date.now() > deadline) return last;
     const from: string | undefined = last ?? undefined;
     const { data } = await allegro<EventPage>(account, '/sale/offer-events', { query: { limit: '1000', from } });
     const list: EventPage['offerEvents'] = data.offerEvents ?? [];
     if (list.length) last = list[list.length - 1].id;
     if (list.length < 1000) return last;
   }
+  return last;
 }
 
-type ImportResult = { imported: number; total: number; done: boolean };
+type ImportResult = { imported: number; total: number; done: boolean; skipped?: boolean };
 
-/**
- * Pełny import ze wznowieniem: postęp (import_offset) zapisujemy po każdej stronie, więc przerwany import
- * (limit czasu funkcji, `deadline`) kolejne wywołanie kontynuuje od tej samej strony. Przed startem zapamiętujemy
- * najnowsze zdarzenie jako kursor: zmiany z czasu importu synchronizacja przyrostowa odtworzy po jego zakończeniu.
- */
-export async function importAssortment(account: string, deadline?: number): Promise<ImportResult> {
+async function runImportAssortment(account: string, deadline?: number): Promise<ImportResult> {
   const admin = supabaseAdmin();
   const { data: state, error } = await admin.from('allegro_sync_state').select('import_offset, import_started_at').eq('allegro_account_id', account).maybeSingle();
   if (error) throw new Error(`allegro_sync_state: ${error.message}`);
@@ -78,7 +77,7 @@ export async function importAssortment(account: string, deadline?: number): Prom
   let startedAt: string = state?.import_started_at ?? '';
   if (state?.import_offset == null) {
     startedAt = new Date().toISOString();
-    const head = await newestEventId(account);
+    const head = await newestEventId(account, deadline);
     await saveState(account, { import_offset: 0, import_started_at: startedAt, last_event_id: head });
   }
   const late = () => deadline !== undefined && Date.now() > deadline;
@@ -111,6 +110,30 @@ export async function importAssortment(account: string, deadline?: number): Prom
   return { imported, total, done: true };
 }
 
+/**
+ * Pełny import ze wznowieniem: postęp (import_offset) zapisujemy po każdej stronie, więc przerwany import
+ * (limit czasu funkcji, `deadline`) kolejne wywołanie kontynuuje od tej samej strony. Przed startem zapamiętujemy
+ * najnowsze zdarzenie jako kursor: zmiany z czasu importu synchronizacja przyrostowa odtworzy po jego zakończeniu.
+ */
+export async function importAssortment(account: string, deadline?: number): Promise<ImportResult> {
+  if (activeSyncs.has(account)) return { imported: 0, total: 0, done: false, skipped: true };
+  const admin = supabaseAdmin();
+  const { data: state, error } = await admin.from('allegro_sync_state')
+    .select('import_offset, updated_at')
+    .eq('allegro_account_id', account)
+    .maybeSingle();
+  if (error) throw new Error(`allegro_sync_state: ${error.message}`);
+  if (state?.import_offset != null && state.updated_at && Date.now() - new Date(state.updated_at).getTime() < SYNC_LEASE_MS) {
+    return { imported: 0, total: 0, done: false, skipped: true };
+  }
+  activeSyncs.add(account);
+  try {
+    return await runImportAssortment(account, deadline);
+  } finally {
+    activeSyncs.delete(account);
+  }
+}
+
 type EventPage = { offerEvents: { id: string; offer: { id: string } }[] };
 
 /**
@@ -118,23 +141,33 @@ type EventPage = { offerEvents: { id: string; offer: { id: string } }[] };
  * Kursor zapisujemy dopiero po zapisie zmian. Bez kursora, przy niedokończonym imporcie lub gdy Allegro nie zna już kursora
  * (zdarzenia żyją ok. 24 h) — pełny import (ze wznowieniem), a potem zdarzenia od kursora zapisanego przed importem.
  */
-export async function syncAccountEvents(account: string, deadline?: number): Promise<{ events: number; offers: number; fullImport: boolean; done: boolean }> {
+export async function syncAccountEvents(account: string, deadline?: number): Promise<{ events: number; offers: number; fullImport: boolean; done: boolean; skipped?: boolean }> {
+  if (activeSyncs.has(account)) return { events: 0, offers: 0, fullImport: false, done: false, skipped: true };
   const admin = supabaseAdmin();
-  const { data: state, error } = await admin.from('allegro_sync_state').select('last_event_id, last_full_import_at, import_offset').eq('allegro_account_id', account).maybeSingle();
+  const { data: state, error } = await admin.from('allegro_sync_state')
+    .select('last_event_id, last_full_import_at, import_offset, last_error, updated_at')
+    .eq('allegro_account_id', account)
+    .maybeSingle();
   if (error) throw new Error(`allegro_sync_state: ${error.message}`);
-  let fullImport = false;
-  const runImport = async () => {
-    fullImport = true;
-    if (!(await importAssortment(account, deadline)).done) return null;
-    const { data: s } = await admin.from('allegro_sync_state').select('last_event_id').eq('allegro_account_id', account).maybeSingle();
-    return { cursor: (s?.last_event_id as string | null) ?? null };
-  };
-  let cursor: string | null = state?.last_event_id ?? null;
-  if (state?.import_offset != null || (!cursor && !state?.last_full_import_at)) {
-    const r = await runImport();
-    if (!r) return { events: 0, offers: 0, fullImport, done: false };
-    cursor = r.cursor;
+  if (state?.updated_at && !state.last_error && Date.now() - new Date(state.updated_at).getTime() < SYNC_LEASE_MS) {
+    return { events: 0, offers: 0, fullImport: false, done: false, skipped: true };
   }
+  activeSyncs.add(account);
+  try {
+    await saveState(account, {});
+    let fullImport = false;
+    const runImport = async () => {
+      fullImport = true;
+      if (!(await runImportAssortment(account, deadline)).done) return null;
+      const { data: s } = await admin.from('allegro_sync_state').select('last_event_id').eq('allegro_account_id', account).maybeSingle();
+      return { cursor: (s?.last_event_id as string | null) ?? null };
+    };
+    let cursor: string | null = state?.last_event_id ?? null;
+    if (state?.import_offset != null || (!cursor && !state?.last_full_import_at)) {
+      const r = await runImport();
+      if (!r) return { events: 0, offers: 0, fullImport, done: false };
+      cursor = r.cursor;
+    }
   let events = 0, offers = 0;
   for (;;) {
     if (deadline !== undefined && Date.now() > deadline) return { events, offers, fullImport, done: false };
@@ -158,8 +191,11 @@ export async function syncAccountEvents(account: string, deadline?: number): Pro
     await saveState(account, { last_event_id: cursor });
     if (list.length < 1000) break;
   }
-  await saveState(account, { last_sync_at: new Date().toISOString(), last_error: null });
-  return { events, offers, fullImport, done: true };
+    await saveState(account, { last_sync_at: new Date().toISOString(), last_error: null });
+    return { events, offers, fullImport, done: true };
+  } finally {
+    activeSyncs.delete(account);
+  }
 }
 
 /**

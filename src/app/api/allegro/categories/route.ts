@@ -17,9 +17,11 @@ export async function GET(req: NextRequest) {
       const parameters = q.get('parameters') === '1' && info.leaf ? await categoryParameters(account, id) : undefined;
       return Response.json({ category: info, parameters });
     }
-    const text = q.get('q')?.trim();
+    const text = q.get('q')?.trim().slice(0, 200);
     if (text) return Response.json({ categories: await matchingCategories(account, text) });
-    return Response.json({ categories: await categoryChildren(account, q.get('parent') ?? undefined) });
+    const parent = q.get('parent')?.trim() || undefined;
+    if (parent && !/^\d{1,12}$/.test(parent)) throw new HttpError(400, 'Numer kategorii nadrzędnej składa się z cyfr');
+    return Response.json({ categories: await categoryChildren(account, parent) });
   } catch (e) {
     return errorResponse(e);
   }

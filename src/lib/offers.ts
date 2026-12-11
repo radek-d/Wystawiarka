@@ -22,7 +22,7 @@ export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | '
   let query = sb.from('offers')
     .select('id, allegro_offer_id, title, status, price_gross, amazon_url, draft_id, updated_at, image_url, drafts!offers_draft_id_fkey(category_name, category_path, purchase_gross, calculation)', { count: 'exact' })
     .eq('allegro_account_id', accountId).is('archived_at', null);
-  const q = f.q?.trim().replace(/[%_,()]/g, ' ');
+  const q = f.q?.trim().slice(0, 120).replace(/[%_,()*"\\]/g, ' ').trim();
   if (q) query = query.or(`title.ilike.%${q}%,allegro_offer_id.eq.${q.replace(/\D/g, '') || '0'}`);
   // own: tylko oferty utworzone przez Wystawiarkę (pulpit). Bez wyszukiwania rejestr pokazuje 10 najnowszych ofert konta.
   else if (f.own) query = query.not('draft_id', 'is', null);

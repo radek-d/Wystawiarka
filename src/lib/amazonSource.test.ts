@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeAmazonUrl, parseAmazonHtml, parsePrice } from './amazonSource';
+import {
+  ExtensionAmazonPayloadSchema,
+  normalizeAmazonUrl,
+  normalizeExtensionProduct,
+  parseAmazonHtml,
+  parsePrice,
+  readBoundedBytes,
+} from './amazonSource';
 
 describe('normalizacja linku Amazon', () => {
   it.each([
@@ -42,4 +49,95 @@ describe('parser karty produktu', () => {
   });
 
   it('brak tytułu → null', () => expect(parseAmazonHtml('<html></html>', normalizeAmazonUrl('https://www.amazon.pl/dp/B0ABCDEFGH')!)).toBeNull());
+
+  it('nie rzuca RangeError przy nieprawidłowych encjach numerycznych i surogatach', () => {
+    const broken = '<span id="productTitle">Produkt &#99999999; test &#55296; &#57343; &#65;</span>';
+    const p = parseAmazonHtml(broken, normalizeAmazonUrl('https://www.amazon.pl/dp/B0ABCDEFGH')!, 'T');
+    expect(p).not.toBeNull();
+    expect(p!.title).toBe('Produkt test A');
+  });
+});
+
+describe('normalizeExtensionProduct', () => {
+  const link = normalizeAmazonUrl('https://www.amazon.pl/dp/B0ABCDEFGH')!;
+
+  it('parsuje cenę PLN, czyści markę, filtruje zdjęcia do domen Amazon i usuwa HTML/znaki sterujące', () => {
+    const raw = ExtensionAmazonPayloadSchema.parse({
+      title: '<b>Wiertarka\x00 udarowa\x07</b>',
+      brand: 'Marka: Bosch',
+      priceText: '149,99 zł',
+      bullets: ['<i>Moc 700W</i>', '  \x01  '],
+      description: '<script>alert(1)</script>Solidny opis\x0b produktu',
+      specs: [{ name: '<b>Kolor</b>', value: 'Zielony\x00' }],
+      photos: [
+        'https://m.media-amazon.com/images/I/81a.jpg',
+        'https://images-eu.ssl-images-amazon.com/images/I/81b.jpg',
+        'http://m.media-amazon.com/images/I/http-only.jpg',
+        'https://evil.example.com/images/I/81c.jpg',
+        'https://m.media-amazon.com.evil.com/images/I/81d.jpg',
+        'not-a-url',
+      ],
+    });
+    const product = normalizeExtensionProduct(raw, link, 'T');
+    expect(product).toEqual({
+      link,
+      title: 'Wiertarka udarowa',
+      brand: 'Bosch',
+      price: 149.99,
+      currency: 'PLN',
+      bullets: ['Moc 700W'],
+      description: 'Solidny opis produktu',
+      specs: [{ name: 'Kolor', value: 'Zielony' }],
+      images: [
+        'https://m.media-amazon.com/images/I/81a.jpg',
+        'https://images-eu.ssl-images-amazon.com/images/I/81b.jpg',
+      ],
+      readAt: 'T',
+    });
+  });
+
+  it('zachowuje cenę i walutę EUR z priceText', () => {
+    const raw = ExtensionAmazonPayloadSchema.parse({
+      title: 'Lampka LED',
+      priceText: '€29.99',
+    });
+    const product = normalizeExtensionProduct(raw, link, 'T');
+    expect(product.price).toBe(29.99);
+    expect(product.currency).toBe('EUR');
+  });
+});
+
+describe('readBoundedBytes', () => {
+  it('zwraca bufor gdy strumień mieści się w limicie', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+        controller.enqueue(new Uint8Array([4, 5]));
+        controller.close();
+      },
+    });
+    const res = new Response(stream);
+    const buf = await readBoundedBytes(res, 5);
+    expect(buf).toEqual(Buffer.from([1, 2, 3, 4, 5]));
+  });
+
+  it('przerywa i rzuca błąd gdy strumień przekracza maxBytes bez nagłówka Content-Length', async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(64));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const res = new Response(stream);
+    await expect(readBoundedBytes(res, 100)).rejects.toThrow();
+    expect(cancelled).toBe(true);
+  });
+
+  it('odrzuca od razu gdy Content-Length przekracza maxBytes', async () => {
+    const res = new Response('abcdef', { headers: { 'content-length': '500' } });
+    await expect(readBoundedBytes(res, 100)).rejects.toThrow();
+  });
 });

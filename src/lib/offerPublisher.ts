@@ -1,7 +1,7 @@
 import 'server-only';
 // Utworzenie nieaktywnej oferty w Allegro na podstawie zaakceptowanego szkicu (D9: publikacja to osobny krok).
 // Operacja ma stały klucz idempotencji (szkic + akceptacja); przy niepewnym wyniku najpierw uzgadniamy stan z Allegro.
-import { allegro, AllegroError, categoryParameters, commissionPreview, uploadImage } from '@/lib/allegroClient';
+import { allegro, AllegroError, categoryParameters, commissionPreview, hosts, uploadImage, type AllegroAccountRow } from '@/lib/allegroClient';
 import { toAllegroParameters, type ParamValue } from '@/lib/allegroParams';
 import { buildAllegroDescription, validateOfferContent, type OfferContent } from '@/lib/offerContent';
 import { calculate, DEFAULT_THRESHOLDS, formatPct, meetsThreshold, MIN_PROFIT_NET, requiredMargin, type MarginThreshold } from '@/lib/pricingCalculator';
@@ -132,13 +132,36 @@ async function buildRequest(admin: Admin, d: Draft) {
   const missing = REQUIRED_DEFAULTS.filter((k) => !def[k]);
   if (missing.length) throw new HttpError(409, `Uzupełnij ustawienia konta: ${missing.map((k) => DEFAULT_LABEL[k]).join(', ')}`, 'DEFAULTS_MISSING');
 
-  const { data: imgs } = await admin.from('draft_images').select('storage_path').eq('draft_id', d.id).order('position');
+  const { data: imgs } = await admin.from('draft_images').select('id, storage_path, allegro_url').eq('draft_id', d.id).order('position');
   if (!imgs?.length) throw new HttpError(409, 'Szkic nie ma zdjęć', 'NO_IMAGES');
-  const urls: string[] = [];
-  for (const img of imgs.slice(0, 16)) {
-    const file = await admin.storage.from('product-images').download(img.storage_path);
-    if (file.error) throw new HttpError(503, 'Magazyn zdjęć jest niedostępny', 'STORAGE');
-    urls.push(await uploadImage(d.allegro_account_id, new Uint8Array(await file.data.arrayBuffer())));
+  const list = imgs.slice(0, 16);
+  const urls: string[] = new Array(list.length);
+  let cursor = 0;
+  let persistedAny = false;
+  const uploadWorker = async () => {
+    for (;;) {
+      const idx = cursor++;
+      if (idx >= list.length) return;
+      const img = list[idx];
+      if (img.allegro_url) {
+        urls[idx] = img.allegro_url;
+        continue;
+      }
+      const file = await admin.storage.from('product-images').download(img.storage_path);
+      if (file.error) throw new HttpError(503, 'Magazyn zdjęć jest niedostępny', 'STORAGE');
+      const uploadedUrl = await uploadImage(d.allegro_account_id, new Uint8Array(await file.data.arrayBuffer()));
+      urls[idx] = uploadedUrl;
+      const { error: cacheErr } = await admin.from('draft_images').update({ allegro_url: uploadedUrl }).eq('id', img.id).eq('draft_id', d.id);
+      if (!cacheErr) persistedAny = true;
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(4, list.length) }, () => uploadWorker()));
+  } finally {
+    // Trigger draft_images_version podbija image_set_version przy każdym UPDATE; zapis cache allegro_url nie zmienia zestawu zdjęć.
+    if (persistedAny) {
+      await admin.from('drafts').update({ image_set_version: d.image_set_version }).eq('id', d.id);
+    }
   }
 
   const defs = await categoryParameters(d.allegro_account_id, d.category_id);
@@ -308,8 +331,23 @@ export async function confirmPendingCreate(draftId: string): Promise<CreateResul
   if (!op) return { draftId, status: d.status };
   const location = (op.response as { location?: string } | null)?.location;
   if (location) {
-    const path = new URL(location).pathname;
-    const r = await allegro<unknown>(d.allegro_account_id, path).catch((e) => e as AllegroError);
+    const { data: acc } = await admin.from('allegro_accounts')
+      .select('environment')
+      .eq('id', d.allegro_account_id)
+      .maybeSingle<{ environment: AllegroAccountRow['environment'] }>();
+    if (!acc) throw new HttpError(404, 'Nieznane konto Allegro');
+    const apiOrigin = hosts(acc.environment).api;
+    let u: URL | null = null;
+    try {
+      u = new URL(location, apiOrigin);
+    } catch {
+      u = null;
+    }
+    if (!u || u.origin !== apiOrigin || !u.pathname.startsWith('/sale/')) {
+      await failDraft(admin, d.id, op, 'ERROR', 'Allegro zwróciło nieprawidłowy adres statusu operacji');
+      return { draftId, status: 'ERROR', error: 'Nieprawidłowy adres statusu operacji' };
+    }
+    const r = await allegro<unknown>(d.allegro_account_id, `${u.pathname}${u.search}`).catch((e) => e as AllegroError);
     if (r instanceof AllegroError) {
       if (r.status === 404 || r.status === 409) return { draftId, status: 'CREATING' };
       await failDraft(admin, d.id, op, 'ERROR', r.message, r.details);

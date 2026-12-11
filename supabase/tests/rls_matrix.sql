@@ -50,6 +50,12 @@ do $$ begin
   insert into _results values ('employee_cannot_self_approve', false, 'update passed');
 exception when others then insert into _results values ('employee_cannot_self_approve', true, sqlerrm);
 end $$;
+-- 4b. Niebezpieczny amazon_url (javascript:) jest odrzucany przez CHECK.
+do $$ begin
+  update public.drafts set amazon_url = 'javascript:alert(1)' where id = '00000000-0000-0000-0000-0000000000d1';
+  insert into _results values ('draft_rejects_javascript_amazon_url', false, 'updated');
+exception when others then insert into _results values ('draft_rejects_javascript_amazon_url', true, sqlerrm);
+end $$;
 -- 5. Pracownica nie usuwa cudzego szkicu (usuwa tylko własne bez oferty w Allegro).
 select pg_temp.login('00000000-0000-0000-0000-0000000000a1');
 insert into public.drafts (id, allegro_account_id, title, status)
@@ -70,12 +76,19 @@ do $$ declare u timestamptz; begin
 exception when others then insert into _results values ('approve_requires_image_review', sqlerrm like '%przegl%', sqlerrm);
 end $$;
 -- 7. Zdjęcie + przegląd, potem zmiana zestawu unieważnia przegląd.
--- 6b. Ścieżka pliku spoza konta i szkicu jest odrzucana.
+-- 6b. Ścieżka pliku spoza konta i szkicu oraz traversal '..' są odrzucane.
 do $$ begin
   insert into public.draft_images (draft_id, position, storage_path, source)
     values ('00000000-0000-0000-0000-0000000000d1', 0, current_setting('test.movimento') || '/inny/1.jpg', 'upload');
   insert into _results values ('image_path_other_account_rejected', false, 'inserted');
 exception when others then insert into _results values ('image_path_other_account_rejected', true, sqlerrm);
+end $$;
+do $$ begin
+  insert into public.draft_images (draft_id, position, storage_path, source)
+    select '00000000-0000-0000-0000-0000000000d1', 0, allegro_account_id || '/' || id || '/../1.jpg', 'upload'
+    from public.drafts where id = '00000000-0000-0000-0000-0000000000d1';
+  insert into _results values ('image_path_traversal_rejected', false, 'inserted');
+exception when others then insert into _results values ('image_path_traversal_rejected', true, sqlerrm);
 end $$;
 insert into public.draft_images (draft_id, position, storage_path, source)
   select '00000000-0000-0000-0000-0000000000d1', 0, allegro_account_id || '/' || id || '/1.jpg', 'upload' from public.drafts where id = '00000000-0000-0000-0000-0000000000d1';
@@ -166,6 +179,17 @@ do $$ declare n int; begin
   update public.team_memberships set role = 'employee' where user_id = '00000000-0000-0000-0000-0000000000a3';
   get diagnostics n = row_count;
   insert into _results values ('admin_can_change_role', n = 1, n || ' rows');
+end $$;
+-- 15. Nie można usunąć ostatniej osoby z pełnym dostępem (manager/admin) ani zmienić profiles.email.
+do $$ begin
+  delete from public.team_memberships where role in ('manager', 'admin');
+  insert into _results values ('cannot_delete_last_full_access_member', false, 'deleted');
+exception when others then insert into _results values ('cannot_delete_last_full_access_member', sqlstate = '42501', sqlerrm);
+end $$;
+do $$ begin
+  update public.profiles set email = 'spoofed@example.test' where id = '00000000-0000-0000-0000-0000000000a2';
+  insert into _results values ('profile_email_immutable_for_client', false, 'updated');
+exception when others then insert into _results values ('profile_email_immutable_for_client', sqlstate = '42501', sqlerrm);
 end $$;
 
 select pg_temp.logout();

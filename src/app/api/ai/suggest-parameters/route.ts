@@ -1,13 +1,14 @@
 // Podpowiedz parametry: model dostaje dane produktu i definicje pól kategorii, zwraca wartości z fragmentem źródła.
-// Silnik: Claude API (mode=claude) albo plan ChatGPT przez lokalnego pomocnika (local_prepare → pomocnik → local_result).
+// Silnik: Claude API (mode=claude), ChatGPT OAuth (mode=chatgpt) albo plan ChatGPT przez lokalnego pomocnika (local_prepare → pomocnik → local_result).
 // Każda sugestia przechodzi walidację typu, słownika i zakresu; pola już wypełnione nie są nadpisywane.
 // Każdy parametr przyjmujemy tylko przy pełnym potwierdzeniu: cały cytat w danych produktu i wartość w cytacie.
 import { z } from 'zod';
 import { models, runAiJob } from '@/lib/aiOfferGenerator';
 import { categoryParameters } from '@/lib/allegroClient';
-import { checkParam, fullyConfirmed, normText as norm } from '@/lib/allegroParams';
-import { acceptLocalOutput } from '@/lib/chatgptClient';
+import { autoMatchParameters, checkParam, fullyConfirmed, normText as norm, type ParamValue } from '@/lib/allegroParams';
+import { acceptLocalOutput, runChatgptJob } from '@/lib/chatgptClient';
 import { jsonSchemaOf } from '@/lib/chatgptPlan';
+import { escapeXmlTag } from '@/lib/offerContent';
 import { errorResponse, HttpError, readJson, requireSession } from '@/lib/supabase';
 
 export const maxDuration = 90;
@@ -16,9 +17,11 @@ const Body = z.object({
   account: z.uuid(),
   categoryId: z.string().regex(/^\d{1,12}$/),
   facts: z.string().min(20).max(15000),
+  brand: z.string().max(200).nullish(),
+  specs: z.array(z.object({ name: z.string().max(500), value: z.string().max(5000) })).max(80).optional(),
   filledIds: z.array(z.string()).max(300).default([]),
   draftId: z.uuid().nullish(),
-  mode: z.enum(['claude', 'local_prepare', 'local_result']).default('claude'),
+  mode: z.enum(['claude', 'chatgpt', 'local_prepare', 'local_result']).default('claude'),
   local: z.object({
     text: z.string().max(200_000),
     model: z.string().max(100).optional(),
@@ -43,7 +46,7 @@ const SYSTEM = 'Uzupełniasz parametry oferty Allegro wyłącznie na podstawie d
 export async function POST(req: Request) {
   try {
     const b = await readJson(req, Body);
-    await requireSession({ accountId: b.account });
+    const s = await requireSession({ accountId: b.account });
     const defs = (await categoryParameters(b.account, b.categoryId)).filter((d) => !b.filledIds.includes(d.id));
     if (!defs.length) return Response.json({ suggestions: [], rejected: [] });
     const brief = defs.map((d) => ({
@@ -51,7 +54,7 @@ export async function POST(req: Request) {
       ...(d.dictionary ? { dictionary: d.dictionary.slice(0, 150).map((x) => [x.id, x.value]) } : {}),
       ...(d.restrictions ? { restrictions: d.restrictions } : {}),
     }));
-    const user = `<produkt>\n${b.facts}\n</produkt>\n<parametry>\n${JSON.stringify(brief)}\n</parametry>`;
+    const user = `<produkt>\n${escapeXmlTag(b.facts, 'produkt')}\n</produkt>\n<parametry>\n${JSON.stringify(brief)}\n</parametry>`;
 
     if (b.mode === 'local_prepare') {
       return Response.json({ status: 'prepared', instructions: SYSTEM, input: user, schema: jsonSchemaOf(Suggestions) });
@@ -62,25 +65,33 @@ export async function POST(req: Request) {
     if (b.mode === 'local_result') {
       if (!b.local) throw new HttpError(400, 'Brak wyniku z pomocnika', 'BAD_REQUEST');
       output = await acceptLocalOutput({ kind: 'suggest_parameters', schema: Suggestions, system: SYSTEM, user, out: b.local, draftId: b.draftId, label: 'parametrów' });
+    } else if (b.mode === 'chatgpt') {
+      ({ output, cached } = await runChatgptJob({ kind: 'suggest_parameters', system: SYSTEM, user, schema: Suggestions, userId: s.userId, draftId: b.draftId, label: 'parametrów' }));
     } else {
       ({ output, cached } = await runAiJob({ kind: 'suggest_parameters', model: models().fast, maxTokens: 3000, draftId: b.draftId, schema: Suggestions, system: SYSTEM, user }));
     }
 
     const byId = new Map(defs.map((d) => [d.id, d]));
-    const facts = norm(b.facts);
-    const suggestions = [];
+    const deterministic = autoMatchParameters(defs, { brand: b.brand ?? undefined, specs: b.specs }, []);
+    const matchedIds = new Set(deterministic.map((p) => p.id));
+    const suggestions: (ParamValue & { name?: string })[] = deterministic.map((p) => ({ ...p, name: byId.get(p.id)?.name }));
     const rejected = [];
+    const facts = norm(b.facts);
     for (const sug of output.suggestions) {
       const def = byId.get(sug.id);
-      if (!def) continue;
+      if (!def || matchedIds.has(def.id)) continue;
       // Cały cytat w danych produktu i wartość w cytacie. Wymagane pola pokazujemy jako odrzucone, opcjonalne pomijamy po cichu.
       if (!fullyConfirmed(def, sug, facts)) {
         if (def.required) rejected.push({ id: sug.id, name: def.name, error: 'Brak potwierdzenia w danych produktu' });
         continue;
       }
       const check = checkParam(def, { valueId: sug.valueId || null, value: sug.value || null });
-      if (check.ok) suggestions.push({ ...check.value, source: sug.source, origin: 'ai' as const, name: def.name });
-      else rejected.push({ id: sug.id, name: def.name, error: check.error });
+      if (check.ok) {
+        matchedIds.add(def.id);
+        suggestions.push({ ...check.value, source: sug.source, origin: 'ai' as const, name: def.name });
+      } else {
+        rejected.push({ id: sug.id, name: def.name, error: check.error });
+      }
     }
     return Response.json({ suggestions, rejected, cached });
   } catch (e) {

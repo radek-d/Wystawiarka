@@ -8,7 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  hasPlanScope, jwtPayload, listModels, MANAGE_USAGE_URL, OPENAI_AUTH, parseResponsesStream, pkcePair, planHttpError, planStreamError, responsesBody, SCOPES,
+  hasPlanScope, isAllowedOpenAiEndpoint, jwtPayload, listModels, MANAGE_USAGE_URL, OPENAI_AUTH, parseResponsesStream, pkcePair, planHttpError, planStreamError, responsesBody, SCOPES,
 } from '../../src/lib/chatgptPlan.ts';
 
 const PORT = Number(process.env.CHATGPT_HELPER_PORT ?? 47615);
@@ -138,7 +138,7 @@ async function logout() {
     try {
       // Limit czasu: bez niego zawieszone OpenAI blokuje odłączenie (tokeny i tak usuwamy lokalnie).
       const disc = await fetch(OPENAI_AUTH.discovery, { signal: AbortSignal.timeout(10_000) }).then((r) => r.json());
-      if (disc.revocation_endpoint) {
+      if (isAllowedOpenAiEndpoint(disc.revocation_endpoint)) {
         await fetch(disc.revocation_endpoint, {
           method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: AbortSignal.timeout(10_000),
           body: new URLSearchParams({ token: t.refresh, token_type_hint: 'refresh_token', client_id: saved.account.clientId }),
@@ -155,7 +155,10 @@ let models: string[] | null = null;
 async function pickModel(token: string) {
   if (process.env.CHATGPT_MODEL) return process.env.CHATGPT_MODEL;
   if (!models?.length) {
-    const j = await fetch(`${OPENAI_AUTH.api}/models`, { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()).catch(() => ({}));
+    const j = await fetch(`${OPENAI_AUTH.api}/models`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10_000),
+    }).then((r) => r.json()).catch(() => ({}));
     models = listModels(j);
   }
   return models.includes('gpt-6.2-sol') ? 'gpt-6.2-sol' : models[0] ?? (() => { throw httpError(502, 'NO_MODEL', 'Brak modeli dostępnych w planie ChatGPT.'); })();
@@ -211,7 +214,11 @@ async function readBody(req: http.IncomingMessage) {
     if (size > 1_000_000) throw httpError(413, 'TOO_LARGE', 'Za duże zapytanie');
     chunks.push(c);
   }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+  } catch {
+    throw httpError(400, 'BAD_JSON', 'Nieprawidłowy format JSON');
+  }
 }
 
 const server = http.createServer(async (req, res) => {
@@ -224,12 +231,6 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(204, {
           'Access-Control-Allow-Methods': 'GET, POST', 'Access-Control-Allow-Headers': 'Content-Type',
           'Access-Control-Allow-Private-Network': 'true', 'Access-Control-Max-Age': '600',
-        });
-      } else if (url.pathname === '/status' && req.headers.origin) {
-        // Obca strona może tylko odczytać komunikat ORIGIN_NOT_ALLOWED z /status (bez danych konta).
-        res.writeHead(204, {
-          'Access-Control-Allow-Origin': req.headers.origin, Vary: 'Origin',
-          'Access-Control-Allow-Methods': 'GET', 'Access-Control-Allow-Private-Network': 'true',
         });
       } else res.writeHead(403);
       return res.end();
@@ -247,12 +248,8 @@ const server = http.createServer(async (req, res) => {
     const allowed = cors(req, res);
     if (req.method === 'GET' && url.pathname === '/status') {
       if (!allowed) {
-        // Strona Wystawiarki spoza WYSTAWIARKA_ORIGINS widzi przyczynę zamiast „pomocnik nie działa”.
-        const origin = req.headers.origin;
-        if (!origin) return json(res, 403, { error: 'Niedozwolone źródło' });
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Vary', 'Origin');
-        return json(res, 403, { code: 'ORIGIN_NOT_ALLOWED', error: `Dodaj ${origin} do WYSTAWIARKA_ORIGINS i uruchom pomocnika ponownie` });
+        res.writeHead(403);
+        return res.end();
       }
       const t = saved.tokens;
       return json(res, 200, {

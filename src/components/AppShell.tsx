@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
-import { FilePlus2, FileStack, LayoutGrid, List, Loader2, LogOut, Menu, Settings, Sparkles, Users, X } from 'lucide-react';
+import { FilePlus2, FileStack, KeyRound, LayoutGrid, List, Loader2, LogOut, Menu, Settings, Sparkles, Users, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { switchAccount, signOut } from '@/app/actions';
 import type { Account } from '@/lib/accounts';
@@ -105,6 +105,7 @@ export function AppShell({ accounts, current, user, children }: Props) {
           <div className="truncate font-medium text-foreground">{user.email}</div>
           <div className="text-muted-foreground">{ROLE_LABEL[user.role]}</div>
         </div>
+        <Link href="/auth/set-password" className="rounded-md p-1.5 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground" aria-label="Zmień hasło" title="Zmień hasło"><KeyRound className="size-4" /></Link>
         <form action={signOut}>
           <button className="rounded-md p-1.5 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground" aria-label="Wyloguj"><LogOut className="size-4" /></button>
         </form>

@@ -22,10 +22,12 @@ export default function SetPasswordPage() {
       if (access_token && refresh_token) {
         const { error } = await sb.auth.setSession({ access_token, refresh_token });
         window.history.replaceState(null, '', window.location.pathname);
-        if (error) return setError('Link wygasł. Poproś o nowe zaproszenie.');
+        if (error) return setError('Link wygasł. Na stronie logowania kliknij „Nie pamiętasz hasła?”, aby dostać nowy.');
       }
+      // Link z „Nie pamiętasz hasła?” (PKCE) wraca z ?code=…; klient wymienia go na sesję przy starcie, my tylko czyścimy adres.
+      if (new URLSearchParams(window.location.search).has('code')) window.history.replaceState(null, '', window.location.pathname);
       const { data } = await sb.auth.getUser();
-      if (!data.user) return setError('Link wygasł lub jest nieprawidłowy. Poproś o nowe zaproszenie.');
+      if (!data.user) return setError('Link wygasł lub jest nieprawidłowy. Na stronie logowania kliknij „Nie pamiętasz hasła?”, aby dostać nowy.');
       setReady(true);
     })();
   }, []);
@@ -39,7 +41,13 @@ export default function SetPasswordPage() {
     setBusy(true);
     const { error } = await supabaseBrowser().auth.updateUser({ password });
     setBusy(false);
-    if (error) return setError('Nie udało się zapisać hasła. Spróbuj ponownie.');
+    if (error) {
+      const why = error.code === 'same_password' ? 'To hasło jest takie samo jak obecne — wpisz inne.'
+        : error.code === 'weak_password' ? 'Hasło jest za słabe — użyj dłuższego, z literami i cyframi.'
+        : error.code === 'session_not_found' || error.status === 401 ? 'Sesja wygasła. Otwórz link z e-maila jeszcze raz.'
+        : `Nie udało się zapisać hasła: ${error.message}`;
+      return setError(why);
+    }
     router.replace('/');
     router.refresh();
   }
@@ -48,6 +56,7 @@ export default function SetPasswordPage() {
     <main className="flex flex-1 items-center justify-center p-4">
       <form onSubmit={onSubmit} className="w-full max-w-sm space-y-4 rounded-xl border bg-background p-6 shadow-sm">
         <h1 className="text-xl font-semibold">Ustaw hasło</h1>
+        <p className="text-sm text-muted-foreground">Po zapisaniu logujesz się e-mailem i tym hasłem.</p>
         <div className="space-y-1.5">
           <Label htmlFor="password">Nowe hasło (min. 10 znaków)</Label>
           <Input id="password" name="password" type="password" autoComplete="new-password" required disabled={!ready} />

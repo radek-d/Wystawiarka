@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Missing, Pill } from '@/components/common';
 import type { AllegroParameter } from '@/lib/allegroClient';
-import { checkParam, enforceFixedParameters, missingRequired, type ParamValue } from '@/lib/allegroParams';
+import { checkParam, enforceFixedParameters, extractEanFromParams, findEanParam, isValidGtin, mirrorEanToModelFields, missingRequired, normalizeGtin, type ParamValue } from '@/lib/allegroParams';
 import { api, ApiError } from '@/lib/clientApi';
 import { helperGenerate, useHelperStatus } from '@/components/chatgptHelper';
 import { factsToText, type ProductFacts } from '@/lib/offerContent';
@@ -55,7 +55,12 @@ export function DynamicParameters({ aiEnabled, accountId, draftId, categoryId, f
   useEffect(() => { fetchDefs(); }, [accountId, categoryId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const byId = useMemo(() => new Map(value.map((v) => [v.id, v])), [value]);
-  const put = (v: ParamValue | null, id: string) => onChange((cur) => [...cur.filter((x) => x.id !== id), ...(v ? [v] : [])]);
+  const put = (v: ParamValue | null, id: string) => onChange((cur) => {
+    const next = [...cur.filter((x) => x.id !== id), ...(v ? [v] : [])];
+    const eanId = defs ? findEanParam(defs)?.id : undefined;
+    const ean = normalizeGtin(v?.values?.[0] ?? '');
+    return defs && id === eanId && isValidGtin(ean) ? mirrorEanToModelFields(next, defs, ean, extractEanFromParams(cur, defs)) : next;
+  });
 
   const missing = defs ? missingRequired(defs, value) : [];
   const required = defs?.filter((d) => d.required) ?? [];

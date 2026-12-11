@@ -1,5 +1,5 @@
 import type { AllegroParameter } from './allegroClient';
-import { checkParam, findEanParam, isValidGtin, normalizeGtin, type ParamValue } from './allegroParams';
+import { checkParam, extractEanFromParams, findEanParam, isValidGtin, mirrorEanToModelFields, normalizeGtin, type ParamValue } from './allegroParams';
 import { normalizeAmazonUrl } from './amazonSource';
 
 export type BatchAmazonUrl = { url: string; asin: string; marketplace: string };
@@ -53,11 +53,12 @@ export function applyEanToParameters(
     return { ok: false, error: 'Nieprawidłowy kod EAN/GTIN (wymagane 8, 12, 13 lub 14 cyfr z poprawną cyfrą kontrolną).' };
   }
 
+  const prevEan = extractEanFromParams(params, defs);
   if (eanDef) {
     const checked = checkParam(eanDef, { value: ean });
     if (!checked.ok) return { ok: false, error: checked.error };
-    return { ok: true, parameters: [...rest, { ...checked.value, origin: 'user' }], ean };
+    return { ok: true, parameters: mirrorEanToModelFields([...rest, { ...checked.value, origin: 'user' }], defs, ean, prevEan), ean };
   }
 
-  return { ok: true, parameters: [...rest, { id: eanId, values: [ean], origin: 'user' }], ean };
+  return { ok: true, parameters: mirrorEanToModelFields([...rest, { id: eanId, values: [ean], origin: 'user' }], defs, ean, prevEan), ean };
 }

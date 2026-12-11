@@ -55,6 +55,29 @@ describe('parseBatchAmazonUrls', () => {
   });
 });
 
+describe('EAN jako Model i Kod producenta', () => {
+  const model: AllegroParameter = { id: 'm', name: 'Model', type: 'string', required: true, unit: null };
+  const code: AllegroParameter = { id: 'k', name: 'Kod producenta', type: 'string', required: true, unit: null };
+  const optModel: AllegroParameter = { id: 'o', name: 'Model', type: 'string', required: false, unit: null };
+
+  it('wypełnia puste wymagane pola i podmienia poprzedni EAN, ręcznych wartości nie rusza', () => {
+    const first = applyEanToParameters([], [eanByIdDef, model, code], '5901234123457');
+    expect(first.ok && first.parameters.filter((p) => p.id !== '225693')).toEqual([
+      { id: 'm', values: ['5901234123457'], origin: 'user' },
+      { id: 'k', values: ['5901234123457'], origin: 'user' },
+    ]);
+    const typed = first.ok ? first.parameters.map((p) => (p.id === 'k' ? { ...p, values: ['ABC-1'] } : p)) : [];
+    const second = applyEanToParameters(typed, [eanByIdDef, model, code], '96385074');
+    expect(second.ok && second.parameters.find((p) => p.id === 'm')?.values).toEqual(['96385074']);
+    expect(second.ok && second.parameters.find((p) => p.id === 'k')?.values).toEqual(['ABC-1']);
+  });
+
+  it('pomija pola opcjonalne', () => {
+    const res = applyEanToParameters([], [eanByIdDef, optModel], '5901234123457');
+    expect(res.ok && res.parameters.some((p) => p.id === 'o')).toBe(false);
+  });
+});
+
 describe('applyEanToParameters', () => {
   const existing: ParamValue[] = [
     { id: '1', valuesIds: ['1_1'], origin: 'template' },

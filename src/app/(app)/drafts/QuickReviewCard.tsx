@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic';
 import { Check, Loader2, Pencil, Plus, Star, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Pill } from '@/components/common';
@@ -81,6 +82,7 @@ export function QuickReviewCard({
     review: null,
   });
   const [imgBusy, setImgBusy] = useState<string | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<{ img: Img; n: number } | null>(null);
   const [showGallery, setShowGallery] = useState(false);
 
@@ -139,6 +141,18 @@ export function QuickReviewCard({
     } finally {
       setImgBusy(null);
     }
+  }
+
+  // Liczymy tylko zaznaczone, które nadal są w szkicu (po usunięciu pojedynczym id może zostać w zbiorze).
+  const pickedCount = imgState.images.filter((x) => picked.has(x.id)).length;
+
+  async function deletePicked() {
+    const ids = imgState.images.filter((x) => picked.has(x.id)).map((x) => x.id);
+    if (!ids.length || !window.confirm(`Usunąć ${ids.length} zdj. ze szkicu?`)) return;
+    await runImageOp('delete', async () => {
+      for (const id of ids) await api(`/api/drafts/${draft.id}/images?image=${id}`, { method: 'DELETE' });
+    });
+    setPicked(new Set());
   }
 
   async function handleConfirmImages() {
@@ -272,6 +286,23 @@ export function QuickReviewCard({
           </div>
           {editable && (
             <div className="flex flex-wrap items-center gap-1.5">
+              {imgState.images.length > 1 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={!!imgBusy}
+                  onClick={() => setPicked(pickedCount === imgState.images.length ? new Set() : new Set(imgState.images.map((x) => x.id)))}
+                >
+                  {pickedCount === imgState.images.length ? 'Odznacz wszystkie' : 'Zaznacz wszystkie'}
+                </Button>
+              )}
+              {pickedCount > 0 && (
+                <Button type="button" size="sm" variant="outline" className="text-bad" disabled={!!imgBusy} onClick={deletePicked}>
+                  {imgBusy === 'delete' ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Trash2 className="mr-1 size-3.5" />}
+                  Usuń zaznaczone ({pickedCount})
+                </Button>
+              )}
               {extraGallery.length > 0 && imgState.images.length < MAX_IMAGES && (
                 <Button
                   type="button"
@@ -311,6 +342,15 @@ export function QuickReviewCard({
                 <div className="relative aspect-square overflow-hidden rounded bg-muted">
                   {/* eslint-disable-next-line @next/next/no-img-element -- podpisany krótkotrwały URL z prywatnego magazynu */}
                   {img.url ? <img src={img.url} alt={`Zdjęcie ${n + 1}`} className="size-full object-contain" /> : null}
+                  {editable && (
+                    <Checkbox
+                      className="absolute top-1 right-1 bg-background"
+                      aria-label={`Zaznacz zdjęcie ${n + 1}`}
+                      checked={picked.has(img.id)}
+                      disabled={!!imgBusy}
+                      onCheckedChange={(on) => setPicked((prev) => { const next = new Set(prev); if (on) next.add(img.id); else next.delete(img.id); return next; })}
+                    />
+                  )}
                   {n === 0 && (
                     <span className="absolute top-1 left-1 rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground">
                       Główne

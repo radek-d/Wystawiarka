@@ -88,6 +88,23 @@ export function findEanParam(defs: AllegroParameter[]): AllegroParameter | undef
   return defs.find((d) => d.id === '225693' || /^(ean|gtin)\b/i.test(d.name.trim()));
 }
 
+/**
+ * Wymagane pola „Model” i „Kod producenta” wypełnia kodem EAN (decyzja Tomka, 11.12.2026).
+ * Nadpisuje tylko puste pola albo te, w których był poprzedni EAN — wartości wpisanych ręcznie nie rusza.
+ */
+export function mirrorEanToModelFields(params: ParamValue[], defs: AllegroParameter[], ean: string, prevEan: string): ParamValue[] {
+  if (!ean) return params;
+  let out = params;
+  for (const def of defs) {
+    if (!def.required || def.type === 'dictionary' || !/^(model|kod producenta)$/i.test(def.name.trim())) continue;
+    const current = out.find((v) => v.id === def.id)?.values?.[0]?.trim() ?? '';
+    if (current && current !== prevEan) continue;
+    const checked = checkParam(def, { value: ean });
+    if (checked.ok) out = [...out.filter((v) => v.id !== def.id), { ...checked.value, origin: 'user' }];
+  }
+  return out;
+}
+
 export function extractEanFromParams(values: ParamValue[], defs?: AllegroParameter[]): string {
   const id = (defs ? findEanParam(defs)?.id : undefined) ?? '225693';
   const raw = values.find((v) => v.id === id)?.values?.[0] ?? '';

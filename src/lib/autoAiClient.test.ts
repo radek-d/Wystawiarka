@@ -12,7 +12,7 @@ vi.mock('../components/chatgptHelper', () => ({
   helperGenerate: (...args: unknown[]) => helperGenerateMock(...args),
 }));
 
-import { autoGenerateOffer, autoSelectCategory, autoSuggestParameters, type AiRuntime } from './autoAiClient';
+import { autoGenerateOffer, autoSelectCategory, autoSuggestParameters, clampFactsForAi, type AiRuntime } from './autoAiClient';
 import type { OfferContent, ProductFacts } from './offerContent';
 
 const sampleFacts: ProductFacts = {
@@ -288,6 +288,122 @@ describe('autoAiClient', () => {
       await expect(autoGenerateOffer({ facts: sampleFacts, runtime })).rejects.toThrow(/ChatGPT.*ANTHROPIC_API_KEY|ANTHROPIC_API_KEY.*ChatGPT/i);
       expect(apiMock).not.toHaveBeenCalled();
       expect(helperGenerateMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('5. Zod limit clamping and short-facts guards', () => {
+    const runtime: AiRuntime = { aiEnabled: true, chatgpt: 'unconfigured', helperReady: false };
+
+    const oversizedFacts: ProductFacts = {
+      title: 'T'.repeat(700),
+      brand: 'B'.repeat(300),
+      bullets: Array.from({ length: 45 }, (_, i) => `C${i}_` + 'x'.repeat(1200)),
+      description: 'D'.repeat(15000),
+      specs: Array.from({ length: 100 }, (_, i) => ({
+        name: `N${i}_` + 'k'.repeat(600),
+        value: `V${i}_` + 'v'.repeat(6000),
+      })),
+      notes: 'U'.repeat(7000),
+    };
+
+    it('clampFactsForAi enforces all server Zod limits', () => {
+      const clamped = clampFactsForAi(oversizedFacts);
+      expect(clamped.title).toHaveLength(500);
+      expect(clamped.brand).toHaveLength(200);
+      expect(clamped.bullets).toHaveLength(30);
+      expect(clamped.bullets!.every((b) => b.length === 1000)).toBe(true);
+      expect(clamped.description).toHaveLength(10000);
+      expect(clamped.specs).toHaveLength(80);
+      expect(clamped.specs!.every((s) => s.name.length === 500 && s.value.length === 5000)).toBe(true);
+      expect(clamped.notes).toHaveLength(5000);
+    });
+
+    it('autoSelectCategory clamps title to 300 chars and details to 3500 chars', async () => {
+      apiMock.mockResolvedValueOnce({ suggestions: [{ ...sampleCategory, reason: 'OK' }], ai: true });
+
+      await autoSelectCategory({
+        accountId: 'acc-1',
+        title: `   ${'A'.repeat(450)}   `,
+        facts: oversizedFacts,
+        runtime,
+      });
+
+      const [, init] = apiMock.mock.calls[0] as [string, { json: { title: string; details: string } }];
+      expect(init.json.title).toHaveLength(300);
+      expect(init.json.details.length).toBeLessThanOrEqual(3500);
+    });
+
+    it('autoSelectCategory throws a clear Polish error when trimmed title is under 3 chars', async () => {
+      await expect(
+        autoSelectCategory({
+          accountId: 'acc-1',
+          title: '  ab  ',
+          facts: sampleFacts,
+          runtime,
+        }),
+      ).rejects.toThrow(/za krótki/i);
+      expect(apiMock).not.toHaveBeenCalled();
+    });
+
+    it('autoGenerateOffer clamps oversized facts before posting to /api/ai/generate-offer', async () => {
+      apiMock.mockResolvedValueOnce({ status: 'ok', content: sampleOffer, cached: false });
+
+      await autoGenerateOffer({ facts: oversizedFacts, runtime });
+
+      const [, init] = apiMock.mock.calls[0] as [string, { json: { facts: ProductFacts } }];
+      expect(init.json.facts.title).toHaveLength(500);
+      expect(init.json.facts.brand).toHaveLength(200);
+      expect(init.json.facts.bullets).toHaveLength(30);
+      expect(init.json.facts.bullets!.every((b) => b.length <= 1000)).toBe(true);
+      expect(init.json.facts.description).toHaveLength(10000);
+      expect(init.json.facts.specs).toHaveLength(80);
+      expect(init.json.facts.specs!.every((s) => s.name.length <= 500 && s.value.length <= 5000)).toBe(true);
+      expect(init.json.facts.notes).toHaveLength(5000);
+    });
+
+    it('autoSuggestParameters clamps facts, brand, and specs to server Zod limits', async () => {
+      apiMock.mockResolvedValueOnce({ suggestions: [], rejected: [] });
+
+      await autoSuggestParameters({
+        accountId: 'acc-1',
+        categoryId: '12345',
+        facts: oversizedFacts,
+        runtime,
+      });
+
+      const [, init] = apiMock.mock.calls[0] as [
+        string,
+        { json: { facts: string; brand: string | null; specs: { name: string; value: string }[] } },
+      ];
+      expect(init.json.facts.length).toBeLessThanOrEqual(15000);
+      expect(init.json.brand).toHaveLength(200);
+      expect(init.json.specs).toHaveLength(80);
+      expect(init.json.specs.every((s) => s.name.length <= 500 && s.value.length <= 5000)).toBe(true);
+    });
+
+    it('autoSuggestParameters returns empty suggestions without calling API when facts text is under 20 chars', async () => {
+      const res = await autoSuggestParameters({
+        accountId: 'acc-1',
+        categoryId: '12345',
+        facts: { description: 'Krótki opis' },
+        runtime,
+      });
+
+      expect(res).toEqual({ suggestions: [], rejected: [] });
+      expect(apiMock).not.toHaveBeenCalled();
+      expect(helperGenerateMock).not.toHaveBeenCalled();
+    });
+
+    it('autoSuggestParameters returns empty suggestions without calling API for empty facts', async () => {
+      const res = await autoSuggestParameters({
+        accountId: 'acc-1',
+        categoryId: '12345',
+        facts: {},
+        runtime,
+      });
+
+      expect(res).toEqual({ suggestions: [], rejected: [] });
+      expect(apiMock).not.toHaveBeenCalled();
     });
   });
 });

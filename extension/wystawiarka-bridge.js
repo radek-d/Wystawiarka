@@ -34,5 +34,6 @@ if (document.querySelector('meta[name="wystawiarka-panel"], meta[name="mikiselle
   })
 
   document.documentElement.dataset.wystawiarkaExtension = 'ready'
+  window.dispatchEvent(new CustomEvent('wystawiarka-extension-ready'))
   document.documentElement.dataset.mikisellerAmazonBridge = 'ready'
 }

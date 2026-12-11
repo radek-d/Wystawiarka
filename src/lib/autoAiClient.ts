@@ -39,6 +39,22 @@ function firstCategory(res: CategoryResponse): { id: string; name: string; path:
   return { id: first.id, name: first.name, path: first.path };
 }
 
+export function clampFactsForAi(facts: ProductFacts): ProductFacts {
+  const clamped: ProductFacts = {};
+  if (facts.title !== undefined) clamped.title = facts.title.slice(0, 500);
+  if (facts.brand !== undefined) clamped.brand = facts.brand === null ? null : facts.brand.slice(0, 200);
+  if (facts.bullets !== undefined) clamped.bullets = facts.bullets.slice(0, 30).map((b) => b.slice(0, 1000));
+  if (facts.description !== undefined) clamped.description = facts.description.slice(0, 10000);
+  if (facts.specs !== undefined) {
+    clamped.specs = facts.specs.slice(0, 80).map((s) => ({
+      name: s.name.slice(0, 500),
+      value: s.value.slice(0, 5000),
+    }));
+  }
+  if (facts.notes !== undefined) clamped.notes = facts.notes.slice(0, 5000);
+  return clamped;
+}
+
 export async function autoSelectCategory(opts: {
   accountId: string;
   title: string;
@@ -46,11 +62,16 @@ export async function autoSelectCategory(opts: {
   draftId?: string | null;
   runtime: AiRuntime;
 }): Promise<{ id: string; name: string; path: string }> {
+  const title = opts.title.trim().slice(0, 300);
+  if (title.length < 3) {
+    throw new ApiError('Tytuł produktu jest za krótki (min. 3 znaki), aby dobrać kategorię.', 'TITLE_TOO_SHORT', 400);
+  }
   const engine = pickEngine(opts.runtime);
+  const clampedFacts = clampFactsForAi(opts.facts);
   const base = {
     account: opts.accountId,
-    title: opts.title,
-    details: factsToText(opts.facts).slice(0, 4000),
+    title,
+    details: factsToText(clampedFacts).slice(0, 3500),
     draftId: opts.draftId ?? undefined,
   };
 
@@ -114,7 +135,7 @@ export async function autoGenerateOffer(opts: {
   }
 
   const base = {
-    facts: opts.facts,
+    facts: clampFactsForAi(opts.facts),
     draftId: opts.draftId ?? undefined,
     force: opts.force,
   };
@@ -168,13 +189,19 @@ export async function autoSuggestParameters(opts: {
     return { suggestions: [], rejected: [] };
   }
 
+  const clampedFacts = clampFactsForAi(opts.facts);
+  const factsText = factsToText(clampedFacts).slice(0, 15000);
+  if (factsText.length < 20) {
+    return { suggestions: [], rejected: [] };
+  }
+
   const base = {
     account: opts.accountId,
     categoryId: opts.categoryId,
-    facts: factsToText(opts.facts).slice(0, 15000),
-    brand: opts.facts.brand ?? null,
-    specs: opts.facts.specs ?? [],
-    filledIds: opts.filledIds ?? [],
+    facts: factsText,
+    brand: clampedFacts.brand ?? null,
+    specs: clampedFacts.specs ?? [],
+    filledIds: (opts.filledIds ?? []).slice(0, 300),
     draftId: opts.draftId ?? undefined,
   };
 

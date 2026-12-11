@@ -8,7 +8,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import { ConfigError, HttpError, supabaseServer } from '@/lib/supabase';
-import { factsToText, type OfferContent, type ProductFacts } from '@/lib/offerContent';
+import { escapeXmlTag, factsToText, type OfferContent, type ProductFacts } from '@/lib/offerContent';
 
 export type AiKind = 'generate_offer' | 'suggest_categories' | 'suggest_parameters' | 'summarize_research';
 
@@ -143,7 +143,7 @@ export type GenerateResult =
 export async function offerPrompt(facts: ProductFacts) {
   return {
     system: `${await offerRules()}\n${STRUCTURED_FORMAT}`,
-    user: `<dane_produktu>\n${factsToText(facts)}\n</dane_produktu>`,
+    user: `<dane_produktu>\n${escapeXmlTag(factsToText(facts), 'dane_produktu')}\n</dane_produktu>`,
   };
 }
 

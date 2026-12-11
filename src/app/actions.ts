@@ -7,7 +7,13 @@ import { getSession, supabaseServer } from '@/lib/supabase';
 export async function switchAccount(accountId: string) {
   const s = await getSession();
   if (!s || !s.accountIds.includes(accountId)) throw new Error('Brak dostępu do tego konta');
-  (await cookies()).set(ACCOUNT_COOKIE, accountId, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 60 * 60 * 24 * 365 });
+  (await cookies()).set(ACCOUNT_COOKIE, accountId, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: 60 * 60 * 24 * 365,
+  });
 }
 
 export async function signOut() {

@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
     const state = q.get('state');
     if (!code || !state) throw new HttpError(400, 'Brak kodu autoryzacji');
     const s = await requireSession({ fullAccess: true });
-    const acc = await completeAuthorization(state, code, s.userId);
+    const acc = await completeAuthorization(state, code, s.userId, s.accountIds);
     return back(req, { oauth: 'ok', account: acc.id });
   } catch (e) {
     const message = e instanceof HttpError ? e.message : e instanceof ConfigError ? e.message : 'Nie udało się połączyć konta';

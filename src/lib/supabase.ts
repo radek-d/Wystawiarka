@@ -1,7 +1,8 @@
 import 'server-only';
+import { cache } from 'react';
 import { cookies } from 'next/headers';
 import { createServerClient } from '@supabase/ssr';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { z } from 'zod';
 
 const url = () => process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -24,11 +25,17 @@ export async function supabaseServer() {
   });
 }
 
+let adminClient: { key: string; client: SupabaseClient } | null = null;
+
 /** Klient serwisowy (omija RLS). Tylko w kodzie serwera, po własnym sprawdzeniu uprawnień. */
 export function supabaseAdmin() {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!key) throw new ConfigError('Brak SUPABASE_SERVICE_ROLE_KEY w konfiguracji serwera');
-  return createClient(url(), key, { auth: { persistSession: false, autoRefreshToken: false } });
+  const cacheKey = `${url()}:${key}`;
+  if (adminClient?.key === cacheKey) return adminClient.client;
+  const client = createClient(url(), key, { auth: { persistSession: false, autoRefreshToken: false } });
+  adminClient = { key: cacheKey, client };
+  return client;
 }
 
 export class ConfigError extends Error {}
@@ -47,7 +54,7 @@ export type Session = {
 };
 
 /** Bieżący użytkownik z rolą i listą kont Allegro, do których ma dostęp. */
-export async function getSession(): Promise<Session | null> {
+export const getSession = cache(async (): Promise<Session | null> => {
   const sb = await supabaseServer();
   const { data } = await sb.auth.getClaims();
   const userId = data?.claims?.sub;
@@ -64,7 +71,7 @@ export async function getSession(): Promise<Session | null> {
     fullAccess: role === 'manager' || role === 'admin',
     accountIds: role ? (acc ?? []).map((a) => a.allegro_account_id) : [],
   };
-}
+});
 
 /** Wymaga zalogowania i członkostwa; opcjonalnie dostępu do konta i pełnych uprawnień. */
 export async function requireSession(opts: { accountId?: string; fullAccess?: boolean } = {}) {

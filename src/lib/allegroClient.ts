@@ -4,6 +4,7 @@ import 'server-only';
 import { createHash, randomBytes } from 'node:crypto';
 import { shouldRetry } from '@/lib/allegroRetry';
 import { ConfigError, HttpError, supabaseAdmin } from '@/lib/supabase';
+import { TtlCache } from '@/lib/ttlCache';
 
 export type AllegroAccountRow = { id: string; code: string; name: string; app_slot: number; environment: 'sandbox' | 'production' };
 
@@ -30,10 +31,19 @@ export class AllegroError extends HttpError {
   }
 }
 
+const accountCache = new TtlCache<string, AllegroAccountRow>();
+const tokenCache = new TtlCache<string, string>();
+const categoryCache = new TtlCache<string, CategoryInfo>();
+const categoryParamsCache = new TtlCache<string, AllegroParameter[]>();
+
 async function loadAccount(accountId: string): Promise<AllegroAccountRow> {
+  const cached = accountCache.get(accountId);
+  if (cached) return cached;
   const { data, error } = await supabaseAdmin().from('allegro_accounts').select('id, code, name, app_slot, environment').eq('id', accountId).single();
   if (error || !data) throw new HttpError(404, 'Nieznane konto Allegro');
-  return data as AllegroAccountRow;
+  const acc = data as AllegroAccountRow;
+  accountCache.set(accountId, acc, 60_000);
+  return acc;
 }
 
 // ---------- OAuth2 (authorization code + PKCE) ----------
@@ -67,6 +77,7 @@ async function tokenRequest(acc: AllegroAccountRow, body: Record<string, string>
       'Content-Type': 'application/x-www-form-urlencoded', ...UA(),
     },
     body: new URLSearchParams(body),
+    signal: AbortSignal.timeout(15_000),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -77,17 +88,22 @@ async function tokenRequest(acc: AllegroAccountRow, body: Record<string, string>
 }
 
 /** Powrót z Allegro: weryfikuje state, użytkownika i konto, wymienia kod na tokeny i zapisuje je w Vault. */
-export async function completeAuthorization(state: string, code: string, userId: string) {
+export async function completeAuthorization(state: string, code: string, userId: string, allowedAccountIds?: string[]): Promise<AllegroAccountRow> {
   const admin = supabaseAdmin();
-  const { data: st } = await admin.from('oauth_states').select('*').eq('state', state).maybeSingle();
-  if (st) await admin.from('oauth_states').delete().eq('state', state);
-  if (!st || st.user_id !== userId || Date.now() - new Date(st.created_at).getTime() > 15 * 60_000) {
+  const { data: st } = await admin.from('oauth_states').delete().eq('state', state).eq('user_id', userId).select('*').maybeSingle();
+  if (!st || Date.now() - new Date(st.created_at).getTime() > 15 * 60_000) {
     throw new HttpError(400, 'Sesja autoryzacji wygasła lub należy do innego użytkownika. Rozpocznij połączenie ponownie.', 'OAUTH_STATE');
+  }
+  if (allowedAccountIds && !allowedAccountIds.includes(st.allegro_account_id)) {
+    throw new HttpError(403, 'Brak dostępu do tego konta Allegro', 'FORBIDDEN');
   }
   const acc = await loadAccount(st.allegro_account_id);
   const app = appConfig(acc.app_slot);
   const tok = await tokenRequest(acc, { grant_type: 'authorization_code', code, redirect_uri: app.redirect, code_verifier: st.code_verifier });
-  const me = await fetch(`${hosts(acc.environment).api}/me`, { headers: { Authorization: `Bearer ${tok.access_token}`, Accept: MEDIA, ...UA() } })
+  const me = await fetch(`${hosts(acc.environment).api}/me`, {
+    headers: { Authorization: `Bearer ${tok.access_token}`, Accept: MEDIA, ...UA() },
+    signal: AbortSignal.timeout(15_000),
+  })
     .then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const { error } = await admin.rpc('store_allegro_tokens', {
     acc: acc.id, access_token: tok.access_token, refresh_token: tok.refresh_token,
@@ -95,6 +111,7 @@ export async function completeAuthorization(state: string, code: string, userId:
     p_seller_id: me?.id ?? null, p_seller_login: me?.login ?? null, p_user: userId,
   });
   if (error) throw new Error(`store_allegro_tokens: ${error.message}`);
+  tokenCache.delete(acc.id);
   return acc;
 }
 
@@ -103,6 +120,7 @@ export async function completeAuthorization(state: string, code: string, userId:
 const refreshing = new Map<string, Promise<string>>();
 
 async function markConnection(accountId: string, status: 'expired' | 'error', message: string) {
+  tokenCache.delete(accountId);
   await supabaseAdmin().from('allegro_connections').update({ status, last_error: message, updated_at: new Date().toISOString() })
     .eq('allegro_account_id', accountId);
 }
@@ -117,10 +135,23 @@ async function readTokens(acc: AllegroAccountRow): Promise<StoredTokens | undefi
 
 /** `used`: token, który właśnie dostał 401 — jeśli zapisany jest już inny, odświeżyła go inna instancja. */
 async function accessToken(acc: AllegroAccountRow, forceRefresh = false, used?: string): Promise<string> {
+  if (forceRefresh) {
+    tokenCache.delete(acc.id);
+  } else {
+    const cached = tokenCache.get(acc.id);
+    if (cached) return cached;
+  }
   const t = await readTokens(acc);
   if (!t?.access_token) throw new AllegroError(409, `Konto ${acc.name} nie jest połączone z Allegro`, 'NOT_CONNECTED');
-  if (forceRefresh && used && t.access_token !== used) return t.access_token;
-  if (!forceRefresh && new Date(t.access_expires_at).getTime() - Date.now() > 120_000) return t.access_token;
+  const expiresAt = new Date(t.access_expires_at).getTime();
+  if (forceRefresh && used && t.access_token !== used) {
+    tokenCache.set(acc.id, t.access_token, Math.min(60_000, expiresAt - Date.now() - 120_000));
+    return t.access_token;
+  }
+  if (!forceRefresh && expiresAt - Date.now() > 120_000) {
+    tokenCache.set(acc.id, t.access_token, Math.min(60_000, expiresAt - Date.now() - 120_000));
+    return t.access_token;
+  }
 
   const pending = refreshing.get(acc.id);
   if (pending) return pending;
@@ -132,6 +163,7 @@ async function accessToken(acc: AllegroAccountRow, forceRefresh = false, used?: 
         expires_at: new Date(Date.now() + tok.expires_in * 1000).toISOString(),
       });
       if (error) throw new Error(`store_allegro_tokens: ${error.message}`);
+      tokenCache.delete(acc.id);
       return tok.access_token;
     } catch (e) {
       if (e instanceof AllegroError && e.status === 401) {
@@ -221,6 +253,9 @@ export async function uploadImage(accountId: string, bytes: Uint8Array, contentT
 export type CategoryInfo = { id: string; name: string; leaf: boolean; path: string };
 
 export async function category(accountId: string, id: string): Promise<CategoryInfo> {
+  const cacheKey = `${accountId}:${id}`;
+  const cached = categoryCache.get(cacheKey);
+  if (cached) return cached;
   const chain: { id: string; name: string; leaf: boolean }[] = [];
   let cur: string | null = id;
   while (cur && chain.length < 10) {
@@ -230,7 +265,9 @@ export async function category(accountId: string, id: string): Promise<CategoryI
     cur = data.parent?.id ?? null;
   }
   const self = chain[chain.length - 1];
-  return { id: self.id, name: self.name, leaf: self.leaf, path: chain.map((c) => c.name).join(' › ') };
+  const info = { id: self.id, name: self.name, leaf: self.leaf, path: chain.map((c) => c.name).join(' › ') };
+  categoryCache.set(cacheKey, info, 5 * 60_000);
+  return info;
 }
 
 export async function categoryChildren(accountId: string, parentId?: string) {
@@ -257,7 +294,11 @@ export type AllegroParameter = {
 };
 
 export async function categoryParameters(accountId: string, categoryId: string) {
+  const cacheKey = `${accountId}:${categoryId}`;
+  const cached = categoryParamsCache.get(cacheKey);
+  if (cached) return cached;
   const { data } = await allegro<{ parameters: AllegroParameter[] }>(accountId, `/sale/categories/${encodeURIComponent(categoryId)}/parameters`);
+  categoryParamsCache.set(cacheKey, data.parameters, 5 * 60_000);
   return data.parameters;
 }
 

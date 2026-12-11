@@ -14,6 +14,18 @@ export const PLAN_SCOPE = 'chatgpt.tokens.use.direct';
 export const SCOPES = `openid profile email offline_access resource.invoke ${PLAN_SCOPE}`;
 export const MANAGE_USAGE_URL = 'https://chatgpt.com/settings/usage';
 
+/** Weryfikuje, czy URL endpointu z OIDC discovery należy do HTTPS domeny openai.com. */
+export function isAllowedOpenAiEndpoint(rawUrl: unknown): rawUrl is string {
+  if (typeof rawUrl !== 'string') return false;
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === 'https:' && !u.username && !u.password
+      && (u.hostname === 'openai.com' || u.hostname.endsWith('.openai.com'));
+  } catch {
+    return false;
+  }
+}
+
 const b64url = (b: Buffer) => b.toString('base64url');
 
 /** PKCE S256: weryfikator i wyzwanie (base64url bez dopełnienia). */

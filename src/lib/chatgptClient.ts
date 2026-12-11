@@ -5,11 +5,12 @@ import { randomBytes } from 'node:crypto';
 import type { z } from 'zod';
 import { aiInputHash, cachedAiOutput, GeneratedOffer, offerPrompt, toGenerateResult, type AiKind, type GenerateResult } from '@/lib/aiOfferGenerator';
 import {
-  extractJson, hasPlanScope, jsonSchemaOf, jwtPayload, listModels, MANAGE_USAGE_URL, OPENAI_AUTH, parseResponsesStream, pkcePair,
+  extractJson, hasPlanScope, isAllowedOpenAiEndpoint, jsonSchemaOf, jwtPayload, listModels, MANAGE_USAGE_URL, OPENAI_AUTH, parseResponsesStream, pkcePair,
   planHttpError, planStreamError, responsesBody, SCOPES,
 } from '@/lib/chatgptPlan';
 import type { ProductFacts } from '@/lib/offerContent';
 import { ConfigError, HttpError, supabaseAdmin, supabaseServer } from '@/lib/supabase';
+import { TtlCache } from '@/lib/ttlCache';
 
 /** Konfiguracja aplikacji zarejestrowanej w OpenAI Platform → OAuth apps (po zatwierdzeniu przez OpenAI). */
 export function chatgptConfig() {
@@ -47,6 +48,7 @@ async function tokenRequest(body: Record<string, string>): Promise<TokenResponse
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
     body: new URLSearchParams({ client_id: c.clientId, ...(c.secret ? { client_secret: c.secret } : {}), ...body }),
+    signal: AbortSignal.timeout(15_000),
   }).catch(() => null);
   if (!res) throw new HttpError(503, 'Brak połączenia z OpenAI', 'CHATGPT_NETWORK');
   const json = await res.json().catch(() => ({}));
@@ -72,14 +74,14 @@ async function store(userId: string, t: TokenResponse & { refresh_token: string 
 export async function completeAuthorization(state: string, code: string, userId: string) {
   const c = config();
   const admin = supabaseAdmin();
-  const { data: st } = await admin.from('chatgpt_oauth_states').select('*').eq('state', state).maybeSingle();
-  if (st) await admin.from('chatgpt_oauth_states').delete().eq('state', state);
-  if (!st || st.user_id !== userId || Date.now() - new Date(st.created_at).getTime() > 15 * 60_000) {
+  const { data: st } = await admin.from('chatgpt_oauth_states').delete().eq('state', state).eq('user_id', userId).select('*').maybeSingle();
+  if (!st || Date.now() - new Date(st.created_at).getTime() > 15 * 60_000) {
     throw new HttpError(400, 'Sesja łączenia z ChatGPT wygasła lub należy do innego użytkownika. Spróbuj ponownie.');
   }
   const t = await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: c.redirect, code_verifier: st.code_verifier, resource: OPENAI_AUTH.api });
   if (!t.refresh_token) throw new HttpError(502, 'OpenAI nie zwróciło tokenu odświeżania. Połącz konto ponownie.', 'CHATGPT_OAUTH');
   await store(userId, { ...t, refresh_token: t.refresh_token }, jwtPayload(t.id_token).email as string | undefined);
+  modelCache.delete(userId);
   return { planUsage: hasPlanScope(t.scope) };
 }
 
@@ -131,7 +133,7 @@ export async function disconnect(userId: string) {
   if (t && c) {
     try {
       const disc = await fetch(OPENAI_AUTH.discovery, { signal: AbortSignal.timeout(10_000) }).then((r) => r.json());
-      if (disc.revocation_endpoint) {
+      if (isAllowedOpenAiEndpoint(disc.revocation_endpoint)) {
         const r = await fetch(disc.revocation_endpoint, {
           method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: AbortSignal.timeout(10_000),
           body: new URLSearchParams({ token: t.refresh_token, token_type_hint: 'refresh_token', client_id: c.clientId, ...(c.secret ? { client_secret: c.secret } : {}) }),
@@ -142,47 +144,64 @@ export async function disconnect(userId: string) {
       revoked = false;
     }
   }
+  modelCache.delete(userId);
   const { error } = await supabaseAdmin().rpc('delete_chatgpt_connection', { p_user: userId });
   if (error) throw new Error(`delete_chatgpt_connection: ${error.message}`);
   return { revoked };
 }
 
-let modelCache: string | null = null;
+const modelCache = new TtlCache<string, string>();
 /** Model z OPENAI_MODEL albo pierwszy model dostępny dla planu (GET /v1/models, visibility = list). */
-async function chatgptModel(token: string) {
+async function chatgptModel(userId: string, token: string) {
   if (process.env.OPENAI_MODEL) return process.env.OPENAI_MODEL;
-  if (modelCache) return modelCache;
-  const res = await fetch(`${OPENAI_AUTH.api}/models`, { headers: { Authorization: `Bearer ${token}` } });
+  const cached = modelCache.get(userId);
+  if (cached) return cached;
+  const res = await fetch(`${OPENAI_AUTH.api}/models`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(15_000),
+  }).catch(() => null);
+  if (!res) throw new HttpError(503, 'Brak połączenia z OpenAI', 'CHATGPT_NETWORK');
   const json = await res.json().catch(() => ({}));
   const m = listModels(json)[0];
   if (!m) throw new HttpError(502, 'Nie udało się pobrać listy modeli dostępnych w planie ChatGPT. Ustaw OPENAI_MODEL.', 'CHATGPT_MODEL');
-  return (modelCache = m);
+  modelCache.set(userId, m, 10 * 60_000);
+  return m;
 }
 
 const offerJsonSchema = jsonSchemaOf(GeneratedOffer);
 
-/** Generuje treść oferty z planu ChatGPT użytkownika; identyczne wejście zwraca zapisany wynik z ai_jobs. */
-export async function generateOfferWithChatGPT(facts: ProductFacts, userId: string, opts: { draftId?: string | null; force?: boolean } = {}): Promise<GenerateResult> {
-  const { system, user } = await offerPrompt(facts);
-  let token = await accessToken(userId);
-  const model = `chatgpt/${await chatgptModel(token)}`;
+/** Wykonuje zadanie AI w planie ChatGPT użytkownika z walidacją schematu i pamięcią podręczną w ai_jobs. */
+export async function runChatgptJob<T extends z.ZodType>(o: {
+  kind: AiKind;
+  system: string;
+  user: string;
+  schema: T;
+  userId: string;
+  draftId?: string | null;
+  force?: boolean;
+  label: string;
+}): Promise<{ output: z.infer<T>; cached: boolean }> {
+  let token = await accessToken(o.userId);
+  const modelName = await chatgptModel(o.userId, token);
+  const model = `chatgpt/${modelName}`;
   const sb = await supabaseServer();
-  const inputHash = aiInputHash('generate_offer', model, system, user);
-  if (!opts.force) {
-    const hit = await cachedAiOutput('generate_offer', inputHash, GeneratedOffer, userId);
-    if (hit) return toGenerateResult(hit, true);
+  const inputHash = aiInputHash(o.kind, model, o.system, o.user);
+  if (!o.force) {
+    const hit = await cachedAiOutput(o.kind, inputHash, o.schema, o.userId);
+    if (hit !== null) return { output: hit, cached: true };
   }
   const log = (row: Record<string, unknown>) =>
-    sb.from('ai_jobs').insert({ kind: 'generate_offer', model, input_hash: inputHash, draft_id: opts.draftId ?? null, ...row });
+    sb.from('ai_jobs').insert({ kind: o.kind, model, input_hash: inputHash, draft_id: o.draftId ?? null, ...row });
 
-  const body = responsesBody(model.slice('chatgpt/'.length), system, user, offerJsonSchema);
+  const body = responsesBody(modelName, o.system, o.user, jsonSchemaOf(o.schema));
   let res: Response | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     res = await fetch(`${OPENAI_AUTH.api}/responses`, {
       method: 'POST', body,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      signal: AbortSignal.timeout(110_000),
     }).catch(() => null);
-    if (res?.status === 401 && attempt === 0) { token = await accessToken(userId, true); continue; }
+    if (res?.status === 401 && attempt === 0) { token = await accessToken(o.userId, true); continue; }
     break;
   }
   if (!res) throw new HttpError(503, 'Brak połączenia z OpenAI', 'CHATGPT_NETWORK');
@@ -198,13 +217,22 @@ export async function generateOfferWithChatGPT(facts: ProductFacts, userId: stri
     await log({ ...usage, error: `stream:${r.error.code ?? 'error'}` });
     throw new HttpError(err.status, err.message, err.code);
   }
-  const parsed = GeneratedOffer.safeParse(extractJson(r.text));
+  const parsed = o.schema.safeParse(extractJson(r.text));
   if (!parsed.success) {
     await log({ ...usage, error: 'schema' });
-    throw new HttpError(502, 'Odpowiedź ChatGPT nie pasuje do schematu oferty. Spróbuj ponownie.', 'CHATGPT_SCHEMA');
+    throw new HttpError(502, `Odpowiedź ChatGPT nie pasuje do schematu ${o.label}. Spróbuj ponownie.`, 'CHATGPT_SCHEMA');
   }
   await log({ ...usage, output: parsed.data });
-  return toGenerateResult(parsed.data, false);
+  return { output: parsed.data, cached: false };
+}
+
+/** Generuje treść oferty z planu ChatGPT użytkownika; identyczne wejście zwraca zapisany wynik z ai_jobs. */
+export async function generateOfferWithChatGPT(facts: ProductFacts, userId: string, opts: { draftId?: string | null; force?: boolean } = {}): Promise<GenerateResult> {
+  const { system, user } = await offerPrompt(facts);
+  const { output, cached } = await runChatgptJob({
+    kind: 'generate_offer', system, user, schema: GeneratedOffer, userId, draftId: opts.draftId, force: opts.force, label: 'oferty',
+  });
+  return toGenerateResult(output, cached);
 }
 
 // ---------- Pomocnik lokalny (tools/chatgpt-helper) ----------

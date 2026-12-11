@@ -1,17 +1,18 @@
 import 'server-only';
+import { cache } from 'react';
 // Kalkulacja po stronie serwera: prowizja z Allegro (D4) + ustawienia cennika + silnik z pricingCalculator.
 import { commissionPreview } from '@/lib/allegroClient';
 import { calculate, DEFAULT_THRESHOLDS, meetsThreshold, requiredMargin, type CalcResult, type MarginThreshold } from '@/lib/pricingCalculator';
 import { supabaseServer } from '@/lib/supabase';
 
-export async function pricingSettings() {
+export const pricingSettings = cache(async () => {
   const sb = await supabaseServer();
   const { data } = await sb.from('pricing_settings').select('delivery_fee_gross, thresholds').maybeSingle();
   return {
     thresholds: (data?.thresholds as MarginThreshold[] | undefined) ?? DEFAULT_THRESHOLDS,
     deliveryFeeGross: Number(data?.delivery_fee_gross ?? 0),
   };
-}
+});
 
 export type CalculationSnapshot = {
   version: 1;

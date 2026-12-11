@@ -45,7 +45,7 @@ export default async function AiSettingsPage({ searchParams }: { searchParams: P
           <h2 id="chatgpt-h" className="mr-auto font-medium">Konto ChatGPT w Wystawiarce (online)</h2>
           <Pill tone={pill.tone}>{pill.label}</Pill>
         </div>
-        {conn?.email && <p className="text-sm">Połączone konto: <b>{conn.email}</b> · od {new Date(conn.connected_at).toLocaleString('pl-PL')}</p>}
+        {conn?.email && <p className="text-sm">Połączone konto: <b>{conn.email}</b> · od {new Date(conn.connected_at).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}</p>}
         {conn?.last_error && <p className="text-sm text-bad">{conn.last_error}</p>}
         {ready && (
           <p className="text-sm text-muted-foreground">

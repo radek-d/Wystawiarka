@@ -62,7 +62,7 @@ export function SourcePanel({ value, onChange, editable, draftId }: { value: Sou
         if (!pln) setError(p.price == null ? 'Nie odczytano ceny z karty — wpisz koszt zakupu ręcznie.' : `Cena w walucie ${p.currency} — obsługujemy tylko zakupy w PLN (wpisz koszt ręcznie).`);
       } else {
         onChange({ ...value, url: r.link.url });
-        setError(`${r.importError?.message ?? 'Import nie powiódł się'}. Przenieś dane z otwartej karty przez wtyczkę albo wklej je ręcznie poniżej.`);
+        setError(`${(r.importError?.message ?? 'Import nie powiódł się').replace(/\.$/, '')}. Przenieś dane z otwartej karty przez wtyczkę albo wklej je ręcznie poniżej.`);
       }
       setShowManual(true);
     } catch (e) {
@@ -145,7 +145,7 @@ export function SourcePanel({ value, onChange, editable, draftId }: { value: Sou
               {value.purchaseGross == null && <Missing>koszt zakupu</Missing>}
             </div>
             <p className="self-end text-xs text-muted-foreground">
-              {value.purchaseGross != null && <>Koszt {formatPLN(value.purchaseGross)}{value.purchaseReadAt && <>, odczyt {new Date(value.purchaseReadAt).toLocaleString('pl-PL')}</>}</>}
+              {value.purchaseGross != null && <>Koszt {formatPLN(value.purchaseGross)}{value.purchaseReadAt && <>, odczyt {new Date(value.purchaseReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}</>}</>}
             </p>
           </div>
         </div>

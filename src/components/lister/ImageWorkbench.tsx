@@ -190,7 +190,7 @@ export function ImageWorkbench({ draftId, ensureDraft, gallery, editable }: {
       )}
       {state.review && (
         <p className="text-xs text-muted-foreground">
-          Przegląd: {state.review.by || 'użytkownik'}, {new Date(state.review.at).toLocaleString('pl-PL')}. Każda zmiana zdjęć wymaga ponownego potwierdzenia.
+          Przegląd: {state.review.by || 'użytkownik'}, {new Date(state.review.at).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}. Każda zmiana zdjęć wymaga ponownego potwierdzenia.
         </p>
       )}
     </section>

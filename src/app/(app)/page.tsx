@@ -133,7 +133,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
                   <div className="min-w-0 flex-1">
                     <p className="font-medium">{d.title || 'Szkic bez tytułu'}</p>
                     <p className="text-xs text-muted-foreground">
-                      {REASON[d.status]}{d.last_error && `: ${d.last_error}`} · {current.name} · {who?.full_name || who?.email || '—'} · {new Date(d.updated_at).toLocaleString('pl-PL')}
+                      {REASON[d.status]}{d.last_error && `: ${d.last_error}`} · {current.name} · {who?.full_name || who?.email || '—'} · {new Date(d.updated_at).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}
                     </p>
                   </div>
                   <DraftStatus status={d.status} />

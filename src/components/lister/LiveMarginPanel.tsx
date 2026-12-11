@@ -135,7 +135,7 @@ export function LiveMarginPanel({ accountId, categoryId, purchaseGross, price, o
               ? <Pill tone="ok">Spełnia próg {data.requiredMarginPct}% i min. {MIN_PROFIT_NET} zł zarobku</Pill>
               : <Pill tone="bad">{r && r.profitNet < MIN_PROFIT_NET && (r.marginPct ?? 0) >= data.requiredMarginPct ? `Zarobek poniżej ${MIN_PROFIT_NET} zł` : `Poniżej progu ${data.requiredMarginPct}%`}</Pill>}
           </div>
-          <p className="text-xs text-muted-foreground">Prowizja z kalkulatora Allegro, odczyt {new Date(data.readAt).toLocaleTimeString('pl-PL')}.</p>
+          <p className="text-xs text-muted-foreground">Prowizja z kalkulatora Allegro, odczyt {new Date(data.readAt).toLocaleTimeString('pl-PL', { timeZone: 'Europe/Warsaw' })}.</p>
         </dl>
       )}
     </section>

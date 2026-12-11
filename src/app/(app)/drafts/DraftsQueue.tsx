@@ -137,7 +137,7 @@ export function DraftsQueue({
                         )}
                       </div>
                       <p className="text-xs text-muted-foreground">
-                        {account.name} · {r.author} · {new Date(r.updatedAt).toLocaleString('pl-PL')}
+                        {account.name} · {r.author} · {new Date(r.updatedAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}
                         {r.category && <> · {r.category}</>}
                         {amazonHref && <> · <a href={amazonHref} target="_blank" rel="noreferrer" className="underline">Amazon</a></>}
                       </p>

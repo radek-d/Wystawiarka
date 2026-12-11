@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { AllegroParameter } from './allegroClient';
-import { checkParam, fullyConfirmed, missingRequired, normText, toAllegroParameters } from './allegroParams';
+import {
+  autoMatchParameters, checkParam, extractEanFromParams, findEanParam,
+  fullyConfirmed, isValidGtin, missingRequired, normalizeGtin, normText, toAllegroParameters,
+} from './allegroParams';
 
 const color: AllegroParameter = { id: '1', name: 'Kolor', type: 'dictionary', required: true, unit: null,
   dictionary: [{ id: '1_1', value: 'czarny' }, { id: '1_2', value: 'biały' }] };
@@ -16,6 +19,10 @@ describe('checkParam', () => {
   });
   it('sprawdza liczby, zakres i precyzję', () => {
     expect(checkParam(weight, { value: '1,25' })).toEqual({ ok: true, value: { id: '2', values: ['1.25'] } });
+    expect(checkParam(weight, { value: '1,15' })).toEqual({ ok: true, value: { id: '2', values: ['1.15'] } });
+    expect(checkParam(weight, { value: '19,99' })).toEqual({ ok: true, value: { id: '2', values: ['19.99'] } });
+    expect(checkParam(weight, { value: '2,3' })).toEqual({ ok: true, value: { id: '2', values: ['2.3'] } });
+    expect(checkParam(weight, { value: '1,155' }).ok).toBe(false);
     expect(checkParam(weight, { value: '51' }).ok).toBe(false);
     expect(checkParam(weight, { value: '1.234' }).ok).toBe(false);
     expect(checkParam(weight, { value: 'lekki' }).ok).toBe(false);
@@ -62,5 +69,65 @@ describe('fullyConfirmed (parametry opcjonalne tylko przy pełnym potwierdzeniu)
     expect(fullyConfirmed(power, { valueId: '', value: '12', source: 'napięcie 12 V' }, f)).toBe(true);
     expect(fullyConfirmed(power, { valueId: '', value: '12', source: 'Pojemność 12.' }, f)).toBe(true);
     expect(fullyConfirmed(weight, { valueId: '', value: '1,12', source: 'Waga 1,12 kg' }, f)).toBe(true);
+  });
+});
+
+describe('GTIN / EAN helpers', () => {
+  it('normalizuje i waliduje kody GTIN (8/12/13/14) wg GS1 modulo-10', () => {
+    expect(normalizeGtin('590 1234-123457')).toBe('5901234123457');
+    expect(isValidGtin('590 1234-123457')).toBe(true);
+    expect(isValidGtin('5901234123458')).toBe(false);
+    expect(isValidGtin('123')).toBe(false);
+    expect(isValidGtin('96385074')).toBe(true); // GTIN-8
+    expect(isValidGtin('036000291452')).toBe(true); // GTIN-12
+    expect(isValidGtin('00012345600012')).toBe(true); // GTIN-14
+  });
+
+  it('znajduje parametr EAN po ID 225693 lub nazwie EAN/GTIN i wyciąga wartość', () => {
+    const byId: AllegroParameter = { id: '225693', name: 'Kod', type: 'string', required: false, unit: null };
+    const byName1: AllegroParameter = { id: '999', name: 'EAN (GTIN)', type: 'string', required: false, unit: null };
+    const byName2: AllegroParameter = { id: '998', name: 'EAN', type: 'string', required: false, unit: null };
+    const byName3: AllegroParameter = { id: '997', name: 'GTIN', type: 'string', required: false, unit: null };
+
+    expect(findEanParam([color, byId])?.id).toBe('225693');
+    expect(findEanParam([color, byName1])?.id).toBe('999');
+    expect(findEanParam([color, byName2])?.id).toBe('998');
+    expect(findEanParam([color, byName3])?.id).toBe('997');
+    expect(findEanParam([color, weight])).toBeUndefined();
+
+    expect(extractEanFromParams([{ id: '999', values: ['590 1234-123457'] }], [color, byName1])).toBe('5901234123457');
+    expect(extractEanFromParams([{ id: '225693', values: ['5901234123457'] }])).toBe('5901234123457');
+    expect(extractEanFromParams([], [color, byId])).toBe('');
+  });
+});
+
+describe('autoMatchParameters', () => {
+  const stan: AllegroParameter = {
+    id: '11323', name: 'Stan', type: 'dictionary', required: true, unit: null,
+    dictionary: [{ id: '11323_1', value: 'Nowy' }, { id: '11323_2', value: 'Używany' }],
+  };
+  const markaDict: AllegroParameter = {
+    id: '248811', name: 'Marka', type: 'dictionary', required: true, unit: null,
+    dictionary: [{ id: '248811_1', value: 'Bosch' }, { id: '248811_2', value: 'Makita' }],
+  };
+  const markaStr: AllegroParameter = {
+    id: '248812', name: 'Marka', type: 'string', required: false, unit: null,
+  };
+
+  it('ustawia Stan -> Nowy i dopasowuje Markę ze słownika lub tekstu bez nadpisywania istniejących', () => {
+    const res = autoMatchParameters(
+      [stan, markaDict, color, weight],
+      { brand: 'bosch', specs: [{ name: 'Kolor', value: 'Czarny' }, { name: 'Waga', value: '1,15 kg' }] },
+      [{ id: '1', valuesIds: ['1_2'], origin: 'user' }],
+    );
+    expect(res.find((p) => p.id === '11323')).toEqual({ id: '11323', valuesIds: ['11323_1'], origin: 'template' });
+    expect(res.find((p) => p.id === '248811')).toEqual({ id: '248811', valuesIds: ['248811_1'], origin: 'template' });
+    // Nie nadpisuje istniejącej wartości użytkownika dla Kolor
+    expect(res.find((p) => p.id === '1')).toEqual({ id: '1', valuesIds: ['1_2'], origin: 'user' });
+    // Dopasowuje wagę ze specs
+    expect(res.find((p) => p.id === '2')).toEqual({ id: '2', values: ['1.15'], origin: 'template' });
+
+    const strRes = autoMatchParameters([markaStr], { brand: 'Acme' }, []);
+    expect(strRes).toEqual([{ id: '248812', values: ['Acme'], origin: 'template' }]);
   });
 });

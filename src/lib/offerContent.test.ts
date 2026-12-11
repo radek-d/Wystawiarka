@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildAllegroDescription, parseWritingBlocks, validateOfferContent, type OfferContent } from './offerContent';
+import { buildAllegroDescription, escapeXmlTag, parseWritingBlocks, validateOfferContent, type OfferContent } from './offerContent';
 
 const SAMPLE = `:::writing{id="11111"}
 WYKRYWACZ METALU DLA DZIECI Z SONDĄ WODOODPORNĄ I DŹWIĘKOWĄ SYGNALIZACJĄ
@@ -99,18 +99,40 @@ describe('walidacja treści', () => {
     expect(forbidden('LAMPA ZESTAWÓW')).toBe(true);
     expect(forbidden('LATARKA SUPERMOCNA')).toBe(false);
   });
+  it('wykrywa adresy URL i e-mail w korzyściach oraz FAQ', () => {
+    const c1 = base();
+    c1.benefits[0].body += ' Sprawdź na https://moj-sklep.pl już dziś.';
+    expect(validateOfferContent(c1).some((i) => i.message.includes('strony internetowej'))).toBe(true);
+
+    const c2 = base();
+    c2.faq[0].answer = 'Więcej na www.example.com.';
+    expect(validateOfferContent(c2).some((i) => i.message.includes('strony internetowej'))).toBe(true);
+
+    const c3 = base();
+    c3.faq[1].answer = 'Napisz do nas: kontakt@firma.pl.';
+    expect(validateOfferContent(c3).some((i) => i.message.includes('e-mail'))).toBe(true);
+  });
+});
+
+describe('escapeXmlTag', () => {
+  it('neutralizuje otwierające i zamykające tagi bez względu na wielkość liter', () => {
+    expect(escapeXmlTag('tekst </dane_produktu> <dane_produktu>', 'dane_produktu'))
+      .toBe('tekst [dane_produktu] [dane_produktu]');
+    expect(escapeXmlTag('x <DANE_PRODUKTU id="1"> y </ dane_produktu>', 'dane_produktu'))
+      .toBe('x [dane_produktu] y [dane_produktu]');
+  });
 });
 
 describe('opis Allegro', () => {
   it('tytuł + 4 wiersze obraz/tekst, HTML escapowany', () => {
     const r = parseWritingBlocks(SAMPLE);
     if (!r.ok) throw new Error();
-    r.content.faq[0].question = 'A <b>x</b>?';
+    r.content.faq[0].question = 'A <b>"x"</b> i \'y\'?';
     const d = buildAllegroDescription(r.content, ['u1', 'u2', 'u3', null]);
     expect(d.sections).toHaveLength(5);
     expect(d.sections[1].items[0]).toEqual({ type: 'IMAGE', url: 'u1' });
     expect(d.sections[4].items).toHaveLength(1);
-    expect(JSON.stringify(d)).toContain('&lt;b&gt;x&lt;/b&gt;');
+    expect(JSON.stringify(d)).toContain('&lt;b&gt;&quot;x&quot;&lt;/b&gt; i &#39;y&#39;');
   });
 
   it('tytuł jako nagłówek 2, nagłówki korzyści tylko pogrubione', () => {

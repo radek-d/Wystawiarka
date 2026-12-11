@@ -45,6 +45,12 @@ export function validateOfferContent(c: OfferContent, opts: { brand?: string | n
   const all = [title, ...c.benefits.flatMap((b) => [b.heading, b.body]), ...c.specification.flatMap((s) => [s.name, s.value]),
     ...(c.packageContents ?? []), ...c.faq.flatMap((f) => [f.question, f.answer])].join('\n');
   if (/amazon/i.test(all)) issues.push({ field: 'content', message: 'Treść wspomina Amazon' });
+  if (/https?:\/\/|(?<!\p{L})www\.[a-z0-9-]+\.[a-z]{2,}/iu.test(all)) {
+    issues.push({ field: 'content', message: 'Treść zawiera adres strony internetowej' });
+  }
+  if (/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(all)) {
+    issues.push({ field: 'content', message: 'Treść zawiera adres e-mail' });
+  }
   if (opts.brand && opts.brand.trim().length > 1 && all.toLowerCase().includes(opts.brand.trim().toLowerCase())) {
     issues.push({ field: 'content', message: `Treść zawiera markę „${opts.brand}”` });
   }
@@ -130,9 +136,15 @@ export function factsTooShort(f: ProductFacts) {
   return factsToText(f).replace(/\s+/g, ' ').length < 200;
 }
 
+/** Neutralizuje tagi XML o podanej nazwie w danych przekazywanych do promptu (ochrona przed prompt injection). */
+export function escapeXmlTag(text: string, tag: string): string {
+  return text.replace(new RegExp(`</?\\s*${tag}\\b[^>]*>`, 'gi'), `[${tag}]`);
+}
+
 // ---------- Opis w formacie Allegro (sekcje IMAGE + TEXT, jak opiswzor.png) ----------
 
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const esc = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 export type DescriptionSection = { items: ({ type: 'TEXT'; content: string } | { type: 'IMAGE'; url: string })[] };
 

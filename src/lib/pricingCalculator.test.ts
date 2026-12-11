@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  calculate, commissionFor, requiredMargin, suggestPrice, meetsThreshold, MIN_PROFIT_NET, type CommissionRule,
+  calculate, commissionFor, DEFAULT_THRESHOLDS, requiredMargin, suggestPrice, meetsThreshold, MIN_PROFIT_NET, type CommissionRule,
 } from './pricingCalculator';
 
 const r2 = (x: number) => Math.round(x * 100) / 100;
@@ -70,6 +70,10 @@ describe('progi marży', () => {
   it.each([
     [0, 20], [499.99, 20], [500, 15], [500.99, 15], [999.99, 15], [1000, 10], [1000.99, 10],
   ])('cena %d → próg %d%%', (price, req) => expect(requiredMargin(price)).toBe(req));
+
+  it('pusta lista progów zwraca domyślny próg zamiast błędu', () => {
+    expect(requiredMargin(100, [])).toBe(DEFAULT_THRESHOLDS[0].minMarginPct);
+  });
 });
 
 describe('prowizja', () => {

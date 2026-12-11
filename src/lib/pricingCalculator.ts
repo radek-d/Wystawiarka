@@ -82,8 +82,12 @@ export const DEFAULT_THRESHOLDS: MarginThreshold[] = [
 ];
 
 export function requiredMargin(priceGross: number, thresholds = DEFAULT_THRESHOLDS): number {
-  let req = thresholds[0].minMarginPct;
-  for (const t of [...thresholds].sort((a, b) => a.fromGross - b.fromGross)) {
+  if (!thresholds.length) return DEFAULT_THRESHOLDS[0].minMarginPct;
+  const sorted = thresholds === DEFAULT_THRESHOLDS
+    ? thresholds
+    : [...thresholds].sort((a, b) => a.fromGross - b.fromGross);
+  let req = sorted[0].minMarginPct;
+  for (const t of sorted) {
     if (priceGross >= t.fromGross) req = t.minMarginPct;
   }
   return req;
@@ -160,8 +164,9 @@ export function suggestPrice(input: SuggestInput): Suggestion {
   return { ok: false, reason: 'NOT_FOUND' };
 }
 
+const PLN_FORMAT = new Intl.NumberFormat('pl-PL', { style: 'currency', currency: 'PLN' });
+
 /** Prezentacja: dwa miejsca po przecinku, format polski. */
-export const formatPLN = (x: number) =>
-  new Intl.NumberFormat('pl-PL', { style: 'currency', currency: 'PLN' }).format(x);
+export const formatPLN = (x: number) => PLN_FORMAT.format(x);
 export const formatPct = (x: number | null) =>
   x === null ? 'Brak podstawy' : `${x.toLocaleString('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;

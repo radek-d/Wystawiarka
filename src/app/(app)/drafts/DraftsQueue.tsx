@@ -101,7 +101,7 @@ export function DraftsQueue({
               );
             })}
           </div>
-          <div className="ml-auto flex gap-2">
+          <div className="ml-auto flex flex-wrap gap-2">
             <Link href="/lister" className={buttonVariants({ variant: 'outline' })}>Nowa oferta</Link>
             <Button disabled={chosen.length === 0} onClick={() => setApproving(chosen)}>Akceptuj zaznaczone ({chosen.length})</Button>
           </div>

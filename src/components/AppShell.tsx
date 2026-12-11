@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import { switchAccount, signOut } from '@/app/actions';
 import type { Account } from '@/lib/accounts';
 import { ROLE_LABEL } from '@/lib/status';
+import { ThemeToggle } from '@/components/ThemeToggle';
 
 type Props = {
   accounts: Account[];
@@ -130,12 +131,14 @@ export function AppShell({ accounts, current, user, children }: Props) {
           <p className="text-sm text-muted-foreground">
             <span className="hidden sm:inline">{current?.name ?? 'Panel'} / </span><span className="font-medium text-foreground">{crumb}</span>
           </p>
+          <span className="ml-auto" />
           {current && (
-            <span className="ml-auto flex items-center gap-2 rounded-full border bg-card px-3 py-1 text-xs font-medium">
+            <span className="flex items-center gap-2 rounded-full border bg-card px-3 py-1 text-xs font-medium">
               <span className={cn('size-2 rounded-full', ACCOUNT_COLOR[current.code])} aria-hidden />
               Konto: {current.name}
             </span>
           )}
+          <ThemeToggle />
         </header>
         <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-8 md:px-8" aria-busy={pending}>
           {pending ? (

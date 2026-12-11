@@ -62,7 +62,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
         <Link href="/lister" className={buttonVariants({ size: 'lg' })}><Plus className="size-4" /> Dodaj ofertę</Link>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {kpis.map((k) => (
           <div key={k.label} className={card}>
             <p className="text-sm text-muted-foreground">{k.label}</p>
@@ -72,14 +72,14 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
         ))}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[3fr_2fr]">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <section className={card} aria-labelledby="cat-h">
           <h2 id="cat-h" className="text-lg font-bold">Rentowność kategorii</h2>
           <p className="text-sm text-muted-foreground">Średnia szacowana marża ofert</p>
           {cats.length === 0 ? <p className="mt-6 text-sm text-muted-foreground">Brak ofert z kalkulacją.</p> : (
             <ul className="mt-4 space-y-3">
               {cats.slice(0, 6).map((c) => (
-                <li key={c.name} className="grid grid-cols-[9rem_1fr_4.5rem] items-center gap-3 text-sm">
+                <li key={c.name} className="grid grid-cols-[minmax(0,9rem)_1fr_4.5rem] items-center gap-3 text-sm">
                   <span className="truncate">{c.name}</span>
                   <span className="h-2.5 rounded-full bg-muted"><span className="block h-full rounded-full bg-primary" style={{ width: `${Math.max(0, (c.avg / maxCat) * 100)}%` }} /></span>
                   <span className="text-right font-semibold">{formatPct(c.avg)}</span>

@@ -116,12 +116,14 @@ export function ListerClient({ account, draft, viewAccountId, aiEnabled, aiProvi
         </p>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(240px,300px)_minmax(0,1fr)_minmax(260px,320px)]">
-        <aside className="order-1 space-y-4" aria-label="Zdjęcia">
+      {/* Układ zależny od szerokości obszaru treści (nie okna): pasek boczny zabiera miejsce, więc 3 kolumny dopiero przy ~1150 px treści. */}
+      <div className="@container">
+      <div className="grid gap-4 @3xl:grid-cols-[minmax(220px,280px)_minmax(0,1fr)] @6xl:grid-cols-[minmax(240px,300px)_minmax(0,1fr)_minmax(260px,320px)]">
+        <aside className="min-w-0 space-y-4 @3xl:row-span-2 @6xl:row-span-1" aria-label="Zdjęcia">
           <ImageWorkbench draftId={draftId} ensureDraft={ensureDraft} gallery={source.gallery} editable={editable} />
         </aside>
 
-        <main className="order-2 min-w-0 space-y-4">
+        <main className="min-w-0 space-y-4">
           <SourcePanel value={source} onChange={mark(setSource)} editable={editable} draftId={draftId} />
           <SectionEditor aiEnabled={aiEnabled} aiProvider={aiProvider} chatgpt={chatgpt} facts={facts} draftId={draftId} content={content} onChange={mark(setContent)} editable={editable} />
           <CategoryPicker accountId={account.id} draftId={draftId} title={content?.title || source.facts.title || ''} facts={facts}
@@ -132,7 +134,7 @@ export function ListerClient({ account, draft, viewAccountId, aiEnabled, aiProvi
           )}
         </main>
 
-        <aside className="order-3 space-y-4" aria-label="Kalkulacja i działania">
+        <aside className="min-w-0 space-y-4 @3xl:col-start-2 @6xl:col-start-3 @6xl:row-start-1" aria-label="Kalkulacja i działania">
           <LiveMarginPanel accountId={account.id} categoryId={category?.confirmed ? category.id : null}
             purchaseGross={source.purchaseGross} price={price} onPrice={mark(setPrice)} editable={editable} />
           <section className="space-y-2 rounded-xl border bg-background p-4">
@@ -149,6 +151,7 @@ export function ListerClient({ account, draft, viewAccountId, aiEnabled, aiProvi
             </p>
           </section>
         </aside>
+      </div>
       </div>
     </div>
   );

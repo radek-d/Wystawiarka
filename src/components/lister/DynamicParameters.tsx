@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Missing, Pill } from '@/components/common';
 import type { AllegroParameter } from '@/lib/allegroClient';
-import { checkParam, missingRequired, type ParamValue } from '@/lib/allegroParams';
+import { checkParam, enforceFixedParameters, missingRequired, type ParamValue } from '@/lib/allegroParams';
 import { api, ApiError } from '@/lib/clientApi';
 import { helperGenerate, useHelperStatus } from '@/components/chatgptHelper';
 import { factsToText, type ProductFacts } from '@/lib/offerContent';
@@ -37,7 +37,19 @@ export function DynamicParameters({ aiEnabled, accountId, draftId, categoryId, f
 
   const fetchDefs = () =>
     api<{ parameters?: AllegroParameter[] }>(`/api/allegro/categories?account=${accountId}&id=${categoryId}&parameters=1`)
-      .then((r) => setDefs(r.parameters ?? []))
+      .then((r) => {
+        const loaded = r.parameters ?? [];
+        setDefs(loaded);
+        if (editable && loaded.length > 0) {
+          const enforced = enforceFixedParameters(loaded, value);
+          const same = enforced.length === value.length && enforced.every((p, i) =>
+            p.id === value[i]?.id
+            && JSON.stringify(p.valuesIds ?? []) === JSON.stringify(value[i]?.valuesIds ?? [])
+            && JSON.stringify(p.values ?? []) === JSON.stringify(value[i]?.values ?? []),
+          );
+          if (!same) onChange((cur) => enforceFixedParameters(loaded, cur));
+        }
+      })
       .catch((e) => setError(e instanceof ApiError ? e.message : 'Nie udało się pobrać parametrów kategorii'));
   const load = () => { setError(null); fetchDefs(); };
   useEffect(() => { fetchDefs(); }, [accountId, categoryId]); // eslint-disable-line react-hooks/exhaustive-deps

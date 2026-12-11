@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AllegroParameter } from './allegroClient';
 import {
-  autoMatchParameters, checkParam, extractEanFromParams, findEanParam,
+  autoMatchParameters, checkParam, enforceFixedParameters, extractEanFromParams, findEanParam,
   fullyConfirmed, isValidGtin, missingRequired, normalizeGtin, normText, toAllegroParameters,
 } from './allegroParams';
 
@@ -101,33 +101,59 @@ describe('GTIN / EAN helpers', () => {
   });
 });
 
-describe('autoMatchParameters', () => {
+describe('autoMatchParameters & enforceFixedParameters', () => {
   const stan: AllegroParameter = {
     id: '11323', name: 'Stan', type: 'dictionary', required: true, unit: null,
     dictionary: [{ id: '11323_1', value: 'Nowy' }, { id: '11323_2', value: 'Używany' }],
   };
   const markaDict: AllegroParameter = {
     id: '248811', name: 'Marka', type: 'dictionary', required: true, unit: null,
-    dictionary: [{ id: '248811_1', value: 'Bosch' }, { id: '248811_2', value: 'Makita' }],
+    dictionary: [
+      { id: '248811_1', value: 'Bosch' },
+      { id: '248811_2', value: 'Makita' },
+      { id: '248811_99', value: 'bez marki' },
+    ],
   };
   const markaStr: AllegroParameter = {
     id: '248812', name: 'Marka', type: 'string', required: false, unit: null,
   };
 
-  it('ustawia Stan -> Nowy i dopasowuje Markę ze słownika lub tekstu bez nadpisywania istniejących', () => {
+  it('zawsze ustawia Stan -> Nowy i Marka -> bez marki (nawet gdy marka jest znana), dopasowując resztę ze specs', () => {
     const res = autoMatchParameters(
       [stan, markaDict, color, weight],
-      { brand: 'bosch', specs: [{ name: 'Kolor', value: 'Czarny' }, { name: 'Waga', value: '1,15 kg' }] },
+      {
+        brand: 'Bosch',
+        specs: [
+          { name: 'Marka', value: 'Makita' },
+          { name: 'Stan', value: 'Używany' },
+          { name: 'Kolor', value: 'Czarny' },
+          { name: 'Waga', value: '1,15 kg' },
+        ],
+      },
       [{ id: '1', valuesIds: ['1_2'], origin: 'user' }],
     );
     expect(res.find((p) => p.id === '11323')).toEqual({ id: '11323', valuesIds: ['11323_1'], origin: 'template' });
-    expect(res.find((p) => p.id === '248811')).toEqual({ id: '248811', valuesIds: ['248811_1'], origin: 'template' });
+    expect(res.find((p) => p.id === '248811')).toEqual({ id: '248811', valuesIds: ['248811_99'], origin: 'template' });
     // Nie nadpisuje istniejącej wartości użytkownika dla Kolor
     expect(res.find((p) => p.id === '1')).toEqual({ id: '1', valuesIds: ['1_2'], origin: 'user' });
     // Dopasowuje wagę ze specs
     expect(res.find((p) => p.id === '2')).toEqual({ id: '2', values: ['1.15'], origin: 'template' });
 
     const strRes = autoMatchParameters([markaStr], { brand: 'Acme' }, []);
-    expect(strRes).toEqual([{ id: '248812', values: ['Acme'], origin: 'template' }]);
+    expect(strRes).toEqual([{ id: '248812', values: ['bez marki'], origin: 'template' }]);
+  });
+
+  it('enforceFixedParameters nadpisuje nawet istniejące wartości Stan i Marka na Nowy / bez marki', () => {
+    const enforced = enforceFixedParameters(
+      [stan, markaDict, color],
+      [
+        { id: '11323', valuesIds: ['11323_2'], origin: 'user' },
+        { id: '248811', valuesIds: ['248811_1'], origin: 'ai' },
+        { id: '1', valuesIds: ['1_1'], origin: 'user' },
+      ],
+    );
+    expect(enforced.find((p) => p.id === '11323')).toEqual({ id: '11323', valuesIds: ['11323_1'], origin: 'template' });
+    expect(enforced.find((p) => p.id === '248811')).toEqual({ id: '248811', valuesIds: ['248811_99'], origin: 'template' });
+    expect(enforced.find((p) => p.id === '1')).toEqual({ id: '1', valuesIds: ['1_1'], origin: 'user' });
   });
 });

@@ -94,23 +94,106 @@ export function extractEanFromParams(values: ParamValue[], defs?: AllegroParamet
   return raw ? normalizeGtin(raw) : '';
 }
 
+// ---------- Stałe reguły parametrów: Stan = Nowy, Marka = bez marki ----------
+
+export const isConditionParam = (def: AllegroParameter): boolean =>
+  def.id === '11323' || /^stan$/i.test(def.name.trim());
+
+export const isBrandParam = (def: AllegroParameter): boolean =>
+  def.id === '248811' || /^marka$/i.test(def.name.trim());
+
+/** Zwraca wymuszoną wartość dla Stan („Nowy”) lub Marka („bez marki”), albo null jeśli parametr nie podlega regule. */
+export function fixedParamValue(def: AllegroParameter): ParamValue | null {
+  if (isConditionParam(def)) {
+    if (def.type === 'dictionary') {
+      const nowy = def.dictionary?.find((d) => normText(d.value) === 'nowy');
+      if (nowy) {
+        const checked = checkParam(def, { valueId: nowy.id });
+        if (checked.ok) return { ...checked.value, origin: 'template' };
+      }
+      return null;
+    }
+    if (def.type === 'string') {
+      const checked = checkParam(def, { value: 'Nowy' });
+      if (checked.ok) return { ...checked.value, origin: 'template' };
+    }
+    return null;
+  }
+
+  if (isBrandParam(def)) {
+    if (def.type === 'dictionary') {
+      const noBrand = def.dictionary?.find((d) => normText(d.value) === 'bez marki');
+      if (noBrand) {
+        const checked = checkParam(def, { valueId: noBrand.id });
+        if (checked.ok) return { ...checked.value, origin: 'template' };
+      }
+      if (def.options?.customValuesEnabled) {
+        const r = def.restrictions ?? {};
+        const val = 'bez marki';
+        const okLen = (r.minLength === undefined || val.length >= r.minLength)
+          && (r.maxLength === undefined || val.length <= r.maxLength);
+        if (okLen) return { id: def.id, values: [val], origin: 'template' };
+      }
+      return null;
+    }
+    if (def.type === 'string') {
+      const checked = checkParam(def, { value: 'bez marki' });
+      if (checked.ok) return { ...checked.value, origin: 'template' };
+    }
+    return null;
+  }
+
+  return null;
+}
+
+/**
+ * Wymusza na liście parametrów: Stan -> Nowy oraz Marka -> bez marki (zawsze, niezależnie od danych źródłowych).
+ */
+export function enforceFixedParameters(defs: AllegroParameter[], values: ParamValue[]): ParamValue[] {
+  const fixedById = new Map<string, ParamValue>();
+  for (const def of defs) {
+    const fixed = fixedParamValue(def);
+    if (fixed) fixedById.set(def.id, fixed);
+  }
+  if (fixedById.size === 0) return values;
+
+  const out: ParamValue[] = [];
+  const seen = new Set<string>();
+  for (const v of values) {
+    const fixed = fixedById.get(v.id);
+    if (fixed) {
+      if (!seen.has(v.id)) {
+        out.push(fixed);
+        seen.add(v.id);
+      }
+    } else {
+      out.push(v);
+    }
+  }
+  for (const [id, fixed] of fixedById) {
+    if (!seen.has(id)) out.push(fixed);
+  }
+  return out;
+}
+
 // ---------- Automatyczne dopasowanie parametrów ----------
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Automatycznie uzupełnia nieuzupełnione parametry: Stan -> Nowy, Marka z facts.brand
- * oraz dokładne dopasowania słownikowe/liczbowe z facts.specs (origin: 'template').
- * Istniejące wartości nie są nadpisywane.
+ * Automatycznie uzupełnia parametry:
+ * - Stan -> ZAWSZE „Nowy”
+ * - Marka -> ZAWSZE „bez marki” (nawet gdy znana jest marka produktu)
+ * - pozostałe dokładne dopasowania słownikowe/liczbowe z facts.specs (bez nadpisywania istniejących).
  */
 export function autoMatchParameters(
   defs: AllegroParameter[],
   facts: ProductFacts,
   existing: ParamValue[],
 ): ParamValue[] {
-  const result: ParamValue[] = [...existing];
+  const result: ParamValue[] = enforceFixedParameters(defs, [...existing]);
   const filled = new Set(
-    existing
+    result
       .filter((v) => v.valuesIds?.length || v.values?.some((x) => x.trim()))
       .map((v) => v.id),
   );
@@ -130,34 +213,10 @@ export function autoMatchParameters(
 
   for (const def of defs) {
     if (filled.has(def.id)) continue;
+    // Stan i Marka są zarządzane wyłącznie przez enforceFixedParameters — nigdy ze specs/brand.
+    if (isConditionParam(def) || isBrandParam(def)) continue;
+
     const name = def.name.trim();
-
-    if (/^stan$/i.test(name) && def.type === 'dictionary') {
-      const nowy = def.dictionary?.find((d) => normText(d.value) === 'nowy');
-      if (nowy && addIfValid(def, { valueId: nowy.id })) continue;
-    }
-
-    if (/^marka$/i.test(name) && facts.brand?.trim()) {
-      const brand = facts.brand.trim();
-      const brandNorm = normText(brand);
-      if (def.type === 'dictionary') {
-        const match = def.dictionary?.find((d) => normText(d.value) === brandNorm);
-        if (match && addIfValid(def, { valueId: match.id })) continue;
-        if (def.options?.customValuesEnabled) {
-          const r = def.restrictions ?? {};
-          const okLen = (r.minLength === undefined || brand.length >= r.minLength)
-            && (r.maxLength === undefined || brand.length <= r.maxLength);
-          if (okLen) {
-            result.push({ id: def.id, values: [brand], origin: 'template' });
-            filled.add(def.id);
-            continue;
-          }
-        }
-      } else if (def.type === 'string' && addIfValid(def, { value: brand })) {
-        continue;
-      }
-    }
-
     const specVal = specsByName.get(normText(name));
     if (!specVal) continue;
     if (def.type === 'dictionary') {

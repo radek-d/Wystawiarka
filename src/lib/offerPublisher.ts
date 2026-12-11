@@ -2,7 +2,7 @@ import 'server-only';
 // Utworzenie nieaktywnej oferty w Allegro na podstawie zaakceptowanego szkicu (D9: publikacja to osobny krok).
 // Operacja ma stały klucz idempotencji (szkic + akceptacja); przy niepewnym wyniku najpierw uzgadniamy stan z Allegro.
 import { allegro, AllegroError, categoryParameters, commissionPreview, hosts, uploadImage, type AllegroAccountRow } from '@/lib/allegroClient';
-import { toAllegroParameters, type ParamValue } from '@/lib/allegroParams';
+import { enforceFixedParameters, toAllegroParameters, type ParamValue } from '@/lib/allegroParams';
 import { buildAllegroDescription, validateOfferContent, type OfferContent } from '@/lib/offerContent';
 import { calculate, DEFAULT_THRESHOLDS, formatPct, meetsThreshold, MIN_PROFIT_NET, requiredMargin, type MarginThreshold } from '@/lib/pricingCalculator';
 import type { CalculationSnapshot } from '@/lib/pricingServer';
@@ -167,7 +167,7 @@ async function buildRequest(admin: Admin, d: Draft) {
   const defs = await categoryParameters(d.allegro_account_id, d.category_id);
   const describes = new Set(defs.filter((p) => p.options?.describesProduct).map((p) => p.id));
   const known = new Set(defs.map((p) => p.id));
-  const params = d.parameters.filter((p) => known.has(p.id));
+  const params = enforceFixedParameters(defs, d.parameters.filter((p) => known.has(p.id)));
   const productParams = toAllegroParameters(params.filter((p) => describes.has(p.id)));
   const offerParams = toAllegroParameters(params.filter((p) => !describes.has(p.id)));
 

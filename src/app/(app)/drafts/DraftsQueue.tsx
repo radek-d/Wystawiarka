@@ -2,18 +2,39 @@
 import { useMemo, useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { ChevronDown, ChevronUp, Loader2, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { ConfirmDialog, DraftStatus, EmptyState, Pill } from '@/components/common';
 import { DRAFT_STATUS } from '@/lib/status';
 import { formatPct, formatPLN } from '@/lib/pricingCalculator';
+import { safeHttpsUrl } from '@/lib/safeUrl';
 import { approveDrafts, checkAllegroState, deleteDraft, returnForFix, type ItemResult } from './actions';
+import { AutoQueuePanel, useAutoQueueRunner, type AutoQueueMeta } from './AutoQueuePanel';
+import { QuickReviewCard } from './QuickReviewCard';
 
 export type QueueRow = {
-  id: string; status: string; title: string | null; category: string | null; price: number | null;
-  marginPct: number | null; meetsThreshold: boolean | null; requiredMarginPct: number | null;
-  imageCount: number; reviewed: boolean; missing: string[]; offerId: string | null; lastError: string | null;
-  updatedAt: string; author: string; amazonUrl: string | null; canDelete: boolean;
+  id: string;
+  status: string;
+  title: string | null;
+  category: string | null;
+  price: number | null;
+  purchaseGross: number | null;
+  marginPct: number | null;
+  meetsThreshold: boolean | null;
+  requiredMarginPct: number | null;
+  imageCount: number;
+  reviewed: boolean;
+  missing: string[];
+  offerId: string | null;
+  lastError: string | null;
+  updatedAt: string;
+  author: string;
+  amazonUrl: string | null;
+  ean: string;
+  amazonGallery: string[];
+  autoQueue: AutoQueueMeta | null;
+  canDelete: boolean;
 };
 
 const TABS = [
@@ -25,16 +46,31 @@ const TABS = [
 
 const REASONS = { images: 'Zdjęcia', category: 'Kategoria', parameters: 'Parametry', price: 'Cena', content: 'Treść opisu', other: 'Inne' } as const;
 
-export function DraftsQueue({ rows, accountName }: { rows: QueueRow[]; accountName: string }) {
+const QUICK_REVIEW_STATUSES = new Set(['PENDING_APPROVAL', 'DRAFT', 'NEEDS_FIX']);
+
+export function DraftsQueue({
+  rows,
+  account,
+  aiEnabled,
+  chatgpt,
+}: {
+  rows: QueueRow[];
+  account: { id: string; name: string };
+  aiEnabled: boolean;
+  chatgpt: 'unconfigured' | 'disconnected' | 'ready';
+}) {
   const router = useRouter();
   const [tab, setTab] = useState<(typeof TABS)[number]['key']>('decide');
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [approving, setApproving] = useState<QueueRow[] | null>(null);
   const [returning, setReturning] = useState<QueueRow | null>(null);
   const [deleting, setDeleting] = useState<QueueRow | null>(null);
   const [reason, setReason] = useState<keyof typeof REASONS>('images');
   const [results, setResults] = useState<Record<string, ItemResult>>({});
   const [pending, start] = useTransition();
+
+  const runner = useAutoQueueRunner({ accountId: account.id, aiEnabled, chatgpt });
 
   const visible = useMemo(() => {
     const t = TABS.find((x) => x.key === tab)!;
@@ -44,91 +80,155 @@ export function DraftsQueue({ rows, accountName }: { rows: QueueRow[]; accountNa
   const chosen = rows.filter((r) => selected.has(r.id) && ready(r));
 
   const toggle = (id: string) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const toggleExpand = (id: string) => setExpanded((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <div role="tablist" className="flex flex-wrap gap-1">
-          {TABS.map((t) => {
-            const count = t.statuses ? rows.filter((r) => (t.statuses as readonly string[]).includes(r.status)).length : rows.length;
-            return (
-              <button key={t.key} role="tab" aria-selected={tab === t.key} onClick={() => setTab(t.key)}
-                className={`rounded-lg border px-3 py-1.5 text-sm ${tab === t.key ? 'border-primary bg-primary text-primary-foreground' : 'bg-background hover:bg-muted'}`}>
-                {t.label} ({count})
-              </button>
-            );
-          })}
-        </div>
-        <div className="ml-auto flex gap-2">
-          <Link href="/lister" className={buttonVariants({ variant: 'outline' })}>Nowa oferta</Link>
-          <Button disabled={chosen.length === 0} onClick={() => setApproving(chosen)}>Akceptuj zaznaczone ({chosen.length})</Button>
-        </div>
-      </div>
+    <div className="space-y-4">
+      <AutoQueuePanel accountName={account.name} runner={runner} />
 
-      {visible.length === 0 ? <EmptyState title="Brak szkiców w tym widoku" /> : (
-        <ul className="space-y-2">
-          {visible.map((r) => {
-            const res = results[r.id];
-            return (
-              <li key={r.id} className="rounded-xl border bg-background p-3">
-                <div className="flex flex-wrap items-start gap-3">
-                  {r.status === 'PENDING_APPROVAL' && (
-                    <input type="checkbox" className="mt-1 size-4" aria-label={`Zaznacz ${r.title ?? 'szkic'}`} disabled={!ready(r)}
-                      checked={selected.has(r.id)} onChange={() => toggle(r.id)} />
-                  )}
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link href={`/lister?draft=${r.id}`} className="font-medium hover:underline">{r.title || 'Szkic bez tytułu'}</Link>
-                      <DraftStatus status={r.status} />
-                      {r.offerId && <Pill tone="ok">Oferta {r.offerId}</Pill>}
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      {accountName} · {r.author} · {new Date(r.updatedAt).toLocaleString('pl-PL')}
-                      {r.category && <> · {r.category}</>}
-                      {r.amazonUrl && <> · <a href={r.amazonUrl} target="_blank" rel="noreferrer" className="underline">Amazon</a></>}
-                    </p>
-                    <div className="flex flex-wrap gap-2 text-xs">
-                      <span>{r.price != null ? formatPLN(r.price) : 'Brak ceny'}</span>
-                      {r.marginPct != null && (
-                        <Pill tone={r.meetsThreshold ? 'ok' : 'bad'}>Marża {formatPct(r.marginPct)}{r.meetsThreshold === false && ` (próg ${r.requiredMarginPct}% i min. 10 zł zarobku)`}</Pill>
-                      )}
-                      <Pill tone={r.reviewed ? 'ok' : 'warn'}>{r.imageCount} zdj. · {r.reviewed ? 'przejrzane' : 'bez przeglądu'}</Pill>
-                    </div>
-                    {r.missing.length > 0 && <p className="text-xs text-warn">Brakuje: {r.missing.join(', ')}</p>}
-                    {(res?.error || r.lastError) && <p role="alert" className="text-xs text-bad">{res?.error ?? r.lastError}</p>}
-                    {!res?.error && DRAFT_STATUS[r.status]?.hint && <p className="text-xs text-muted-foreground">Następny krok: {DRAFT_STATUS[r.status].hint}</p>}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div role="tablist" className="flex flex-wrap gap-1">
+            {TABS.map((t) => {
+              const count = t.statuses ? rows.filter((r) => (t.statuses as readonly string[]).includes(r.status)).length : rows.length;
+              return (
+                <button key={t.key} role="tab" aria-selected={tab === t.key} onClick={() => setTab(t.key)}
+                  className={`rounded-lg border px-3 py-1.5 text-sm ${tab === t.key ? 'border-primary bg-primary text-primary-foreground' : 'bg-background hover:bg-muted'}`}>
+                  {t.label} ({count})
+                </button>
+              );
+            })}
+          </div>
+          <div className="ml-auto flex gap-2">
+            <Link href="/lister" className={buttonVariants({ variant: 'outline' })}>Nowa oferta</Link>
+            <Button disabled={chosen.length === 0} onClick={() => setApproving(chosen)}>Akceptuj zaznaczone ({chosen.length})</Button>
+          </div>
+        </div>
+
+        {visible.length === 0 ? <EmptyState title="Brak szkiców w tym widoku" /> : (
+          <ul className="space-y-2">
+            {visible.map((r) => {
+              const res = results[r.id];
+              const amazonHref = safeHttpsUrl(r.amazonUrl);
+              const aq = runner.liveStages[r.id] ?? r.autoQueue;
+              const isQuickReviewable = QUICK_REVIEW_STATUSES.has(r.status);
+              const isExpanded = isQuickReviewable && expanded.has(r.id);
+              const canRetryAuto = !!amazonHref && !!aq && (aq.state === 'queued' || aq.state === 'error') && runner.activeDraftId !== r.id;
+
+              return (
+                <li key={r.id} className="rounded-xl border bg-background p-3">
+                  <div className="flex flex-wrap items-start gap-3">
                     {r.status === 'PENDING_APPROVAL' && (
-                      <>
-                        <Button size="sm" disabled={!ready(r)} onClick={() => setApproving([r])}>Akceptuj</Button>
-                        <Button size="sm" variant="outline" onClick={() => setReturning(r)}>Do poprawy</Button>
-                      </>
+                      <input type="checkbox" className="mt-1 size-4" aria-label={`Zaznacz ${r.title ?? 'szkic'}`} disabled={!ready(r)}
+                        checked={selected.has(r.id)} onChange={() => toggle(r.id)} />
                     )}
-                    {['APPROVED', 'CREATING', 'UNCERTAIN'].includes(r.status) && (
-                      <Button size="sm" variant="outline" disabled={pending} onClick={() => start(async () => {
-                        const x = await checkAllegroState(r.id);
-                        setResults((p) => ({ ...p, [r.id]: x }));
-                        if (x.ok) toast.success(x.status === 'CREATED_INACTIVE' ? `Utworzono ofertę ${x.offerId} (nieaktywna)` : 'Allegro wciąż przetwarza ofertę');
-                        router.refresh();
-                      })}>{r.status === 'APPROVED' ? 'Utwórz w Allegro' : 'Sprawdź stan w Allegro'}</Button>
-                    )}
-                    {['DRAFT', 'NEEDS_FIX', 'ERROR'].includes(r.status) && (
-                      <Link href={`/lister?draft=${r.id}`} className={buttonVariants({ size: 'sm', variant: 'outline' })}>Otwórz</Link>
-                    )}
-                    {r.canDelete && <Button size="sm" variant="ghost" className="text-bad" onClick={() => setDeleting(r)}>Usuń</Button>}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link href={`/lister?draft=${r.id}`} className="font-medium hover:underline">{r.title || 'Szkic bez tytułu'}</Link>
+                        <DraftStatus status={r.status} />
+                        {r.offerId && <Pill tone="ok">Oferta {r.offerId}</Pill>}
+                        {aq && aq.state !== 'ready' && (
+                          <Pill tone={aq.state === 'error' ? 'bad' : 'warn'}>
+                            {aq.state === 'running' && <Loader2 className="mr-1 size-3 animate-spin" />}
+                            {aq.step || (aq.state === 'queued' ? 'W kolejce' : aq.state === 'running' ? 'Przetwarzanie…' : 'Błąd automatu')}
+                          </Pill>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {account.name} · {r.author} · {new Date(r.updatedAt).toLocaleString('pl-PL')}
+                        {r.category && <> · {r.category}</>}
+                        {amazonHref && <> · <a href={amazonHref} target="_blank" rel="noreferrer" className="underline">Amazon</a></>}
+                      </p>
+                      <div className="flex flex-wrap gap-2 text-xs">
+                        <span>{r.price != null ? formatPLN(r.price) : 'Brak ceny'}</span>
+                        {r.marginPct != null && (
+                          <Pill tone={r.meetsThreshold ? 'ok' : 'bad'}>Marża {formatPct(r.marginPct)}{r.meetsThreshold === false && ` (próg ${r.requiredMarginPct}% i min. 10 zł zarobku)`}</Pill>
+                        )}
+                        <Pill tone={r.reviewed ? 'ok' : 'warn'}>{r.imageCount} zdj. · {r.reviewed ? 'przejrzane' : 'bez przeglądu'}</Pill>
+                        {r.ean && <Pill tone="neutral">EAN {r.ean}</Pill>}
+                      </div>
+                      {aq?.error && <p role="alert" className="text-xs text-bad">{aq.error}</p>}
+                      {r.missing.length > 0 && <p className="text-xs text-warn">Brakuje: {r.missing.join(', ')}</p>}
+                      {(res?.error || r.lastError) && <p role="alert" className="text-xs text-bad">{res?.error ?? r.lastError}</p>}
+                      {!res?.error && DRAFT_STATUS[r.status]?.hint && <p className="text-xs text-muted-foreground">Następny krok: {DRAFT_STATUS[r.status].hint}</p>}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {isQuickReviewable && (
+                        <Button
+                          size="sm"
+                          variant={isExpanded ? 'secondary' : 'outline'}
+                          onClick={() => toggleExpand(r.id)}
+                          aria-expanded={isExpanded}
+                        >
+                          Szybka weryfikacja (Zdjęcia · Cena · EAN)
+                          {isExpanded ? <ChevronUp className="ml-1 size-3.5" /> : <ChevronDown className="ml-1 size-3.5" />}
+                        </Button>
+                      )}
+                      {canRetryAuto && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void runner.retryDraft(r.id, amazonHref)}
+                        >
+                          <RotateCcw className="mr-1 size-3.5" /> Ponów automat
+                        </Button>
+                      )}
+                      {r.status === 'PENDING_APPROVAL' && (
+                        <>
+                          <Button size="sm" disabled={!ready(r)} onClick={() => setApproving([r])}>Akceptuj</Button>
+                          <Button size="sm" variant="outline" onClick={() => setReturning(r)}>Do poprawy</Button>
+                        </>
+                      )}
+                      {['APPROVED', 'CREATING', 'UNCERTAIN'].includes(r.status) && (
+                        <Button size="sm" variant="outline" disabled={pending} onClick={() => start(async () => {
+                          const x = await checkAllegroState(r.id);
+                          setResults((p) => ({ ...p, [r.id]: x }));
+                          if (x.ok) toast.success(x.status === 'CREATED_INACTIVE' ? `Utworzono ofertę ${x.offerId} (nieaktywna)` : 'Allegro wciąż przetwarza ofertę');
+                          router.refresh();
+                        })}>{r.status === 'APPROVED' ? 'Utwórz w Allegro' : 'Sprawdź stan w Allegro'}</Button>
+                      )}
+                      {['DRAFT', 'NEEDS_FIX', 'ERROR'].includes(r.status) && (
+                        <Link href={`/lister?draft=${r.id}`} className={buttonVariants({ size: 'sm', variant: 'outline' })}>Otwórz</Link>
+                      )}
+                      {r.canDelete && <Button size="sm" variant="ghost" className="text-bad" onClick={() => setDeleting(r)}>Usuń</Button>}
+                    </div>
                   </div>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+
+                  {isExpanded && (
+                    <QuickReviewCard
+                      draft={{
+                        id: r.id,
+                        status: r.status,
+                        title: r.title,
+                        price: r.price,
+                        purchaseGross: r.purchaseGross,
+                        marginPct: r.marginPct,
+                        meetsThreshold: r.meetsThreshold,
+                        requiredMarginPct: r.requiredMarginPct,
+                        imageCount: r.imageCount,
+                        reviewed: r.reviewed,
+                        missing: r.missing,
+                        updatedAt: r.updatedAt,
+                        ean: r.ean,
+                        amazonGallery: r.amazonGallery,
+                      }}
+                      onApprove={(fresh) => {
+                        setApproving([{ ...r, updatedAt: fresh.updatedAt, price: fresh.price, reviewed: true }]);
+                      }}
+                      onChanged={() => router.refresh()}
+                    />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
 
       <ConfirmDialog open={!!approving} onOpenChange={(o) => !o && setApproving(null)}
         title={approving && approving.length > 1 ? `Akceptacja ${approving.length} szkiców` : 'Akceptacja szkicu'}
-        description={`Po akceptacji oferty zostaną utworzone w Allegro na koncie ${accountName} jako nieaktywne. Aktywacja to osobna decyzja.`}
-        confirmLabel={`Akceptuj i utwórz na koncie ${accountName}`}
+        description={`Po akceptacji oferty zostaną utworzone w Allegro na koncie ${account.name} jako nieaktywne. Aktywacja to osobna decyzja.`}
+        confirmLabel={`Akceptuj i utwórz na koncie ${account.name}`}
         onConfirm={async () => {
           const list = approving ?? [];
           const out = await approveDrafts(list.map((r) => ({ id: r.id, updatedAt: r.updatedAt, price: r.price! })));
@@ -140,7 +240,7 @@ export function DraftsQueue({ rows, accountName }: { rows: QueueRow[]; accountNa
           router.refresh();
           return null;
         }}>
-        <p>Konto docelowe: <b>{accountName}</b> · liczba ofert: <b>{approving?.length}</b></p>
+        <p>Konto docelowe: <b>{account.name}</b> · liczba ofert: <b>{approving?.length}</b></p>
         <ul className="max-h-64 space-y-1 overflow-y-auto">
           {approving?.map((r) => (
             <li key={r.id} className="rounded border p-2">
@@ -153,7 +253,7 @@ export function DraftsQueue({ rows, accountName }: { rows: QueueRow[]; accountNa
       </ConfirmDialog>
 
       <ConfirmDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)} title="Usunąć szkic?"
-        description={`${deleting?.title || 'Szkic bez tytułu'} · konto ${accountName}. Szkic i jego zdjęcia zostaną usunięte na stałe, bez możliwości przywrócenia.`}
+        description={`${deleting?.title || 'Szkic bez tytułu'} · konto ${account.name}. Szkic i jego zdjęcia zostaną usunięte na stałe, bez możliwości przywrócenia.`}
         confirmLabel="Usuń szkic" destructive
         onConfirm={async () => {
           const r = await deleteDraft(deleting!.id);

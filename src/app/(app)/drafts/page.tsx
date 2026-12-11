@@ -1,20 +1,60 @@
 import type { Metadata } from 'next';
 import { getWorkspace } from '@/lib/accounts';
-import { getSession, supabaseServer } from '@/lib/supabase';
+import { extractEanFromParams, type ParamValue } from '@/lib/allegroParams';
+import { chatgptConfig } from '@/lib/chatgptClient';
+import { safeHttpsUrl } from '@/lib/safeUrl';
+import { supabaseServer } from '@/lib/supabase';
 import { EmptyState } from '@/components/common';
+import type { AutoQueueMeta } from './AutoQueuePanel';
 import { DraftsQueue, type QueueRow } from './DraftsQueue';
 
+export const maxDuration = 300;
 export const metadata: Metadata = { title: 'Szkice' };
 
 type Calc = { result?: { marginPct: number | null; profitNet: number }; meetsThreshold?: boolean; requiredMarginPct?: number } | null;
 
+function parseAutoQueue(sourceData: unknown): AutoQueueMeta | null {
+  if (!sourceData || typeof sourceData !== 'object' || Array.isArray(sourceData)) return null;
+  const aq = (sourceData as Record<string, unknown>).autoQueue;
+  if (!aq || typeof aq !== 'object' || Array.isArray(aq)) return null;
+  const obj = aq as Record<string, unknown>;
+  const state = obj.state;
+  if (state !== 'queued' && state !== 'running' && state !== 'ready' && state !== 'error') return null;
+  const step = typeof obj.step === 'string' ? obj.step : '';
+  const error = typeof obj.error === 'string' ? obj.error : null;
+  const updatedAt = typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined;
+  return { state, step, error, updatedAt };
+}
+
+function extractGallery(sourceData: unknown): string[] {
+  if (!sourceData || typeof sourceData !== 'object' || Array.isArray(sourceData)) return [];
+  const raw = (sourceData as Record<string, unknown>).images;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((u): u is string => typeof u === 'string' && Boolean(safeHttpsUrl(u)));
+}
+
 export default async function DraftsPage() {
-  const { current } = await getWorkspace();
+  const { current, session } = await getWorkspace();
   if (!current) return <EmptyState title="Brak konta Allegro">Nie masz dostępu do żadnego konta Allegro.</EmptyState>;
-  const [sb, session] = await Promise.all([supabaseServer(), getSession()]);
-  const { data: drafts } = await sb.from('drafts')
-    .select('id, status, title, content, category_id, category_name, category_confirmed, price_gross, purchase_gross, calculation, image_set_version, allegro_offer_id, last_error, updated_at, created_at, amazon_url, created_by, profiles!drafts_created_by_fkey(full_name, email)')
-    .eq('allegro_account_id', current.id).order('updated_at', { ascending: false }).limit(200);
+
+  const sb = await supabaseServer();
+  const hasChatgptConfig = !!chatgptConfig();
+  const [{ data: drafts }, gptRes] = await Promise.all([
+    sb.from('drafts')
+      .select('id, status, title, content, category_id, category_name, category_confirmed, parameters, source_data, price_gross, purchase_gross, calculation, image_set_version, allegro_offer_id, last_error, updated_at, created_at, amazon_url, created_by, profiles!drafts_created_by_fkey(full_name, email)')
+      .eq('allegro_account_id', current.id)
+      .order('updated_at', { ascending: false })
+      .limit(200),
+    hasChatgptConfig ? sb.rpc('chatgpt_connection_status') : Promise.resolve({ data: null }),
+  ]);
+
+  const g = (gptRes.data as { status: string; plan_usage: boolean }[] | null)?.[0];
+  const chatgpt: 'unconfigured' | 'disconnected' | 'ready' = !hasChatgptConfig
+    ? 'unconfigured'
+    : g?.status === 'connected' && g.plan_usage
+      ? 'ready'
+      : 'disconnected';
+
   const ids = (drafts ?? []).map((d) => d.id);
   const [{ data: reviews }, { data: images }] = ids.length
     ? await Promise.all([
@@ -23,9 +63,23 @@ export default async function DraftsPage() {
       ])
     : [{ data: [] }, { data: [] }];
 
+  const imageCountByDraft = new Map<string, number>();
+  for (const img of images ?? []) {
+    imageCountByDraft.set(img.draft_id, (imageCountByDraft.get(img.draft_id) ?? 0) + 1);
+  }
+  const reviewedVersionsByDraft = new Map<string, Set<number>>();
+  for (const rev of reviews ?? []) {
+    let set = reviewedVersionsByDraft.get(rev.draft_id);
+    if (!set) {
+      set = new Set<number>();
+      reviewedVersionsByDraft.set(rev.draft_id, set);
+    }
+    set.add(rev.image_set_version);
+  }
+
   const rows: QueueRow[] = (drafts ?? []).map((d) => {
-    const imageCount = (images ?? []).filter((i) => i.draft_id === d.id).length;
-    const reviewed = imageCount > 0 && (reviews ?? []).some((r) => r.draft_id === d.id && r.image_set_version === d.image_set_version);
+    const imageCount = imageCountByDraft.get(d.id) ?? 0;
+    const reviewed = imageCount > 0 && (reviewedVersionsByDraft.get(d.id)?.has(d.image_set_version) ?? false);
     const calc = d.calculation as Calc;
     const missing = [
       !d.title && 'tytuł',
@@ -40,13 +94,30 @@ export default async function DraftsPage() {
       imageCount > 0 && !reviewed && 'przegląd zdjęć',
     ].filter(Boolean) as string[];
     const author = d.profiles as unknown as { full_name: string | null; email: string | null } | null;
+    const params = Array.isArray(d.parameters) ? (d.parameters as ParamValue[]) : [];
     return {
-      id: d.id, status: d.status, title: d.title, category: d.category_name, price: d.price_gross != null ? Number(d.price_gross) : null,
-      marginPct: calc?.result?.marginPct ?? null, meetsThreshold: calc?.meetsThreshold ?? null, requiredMarginPct: calc?.requiredMarginPct ?? null,
-      imageCount, reviewed, missing, offerId: d.allegro_offer_id, lastError: d.last_error, updatedAt: d.updated_at,
-      author: author?.full_name || author?.email || '—', amazonUrl: d.amazon_url,
+      id: d.id,
+      status: d.status,
+      title: d.title,
+      category: d.category_name,
+      price: d.price_gross != null ? Number(d.price_gross) : null,
+      purchaseGross: d.purchase_gross != null ? Number(d.purchase_gross) : null,
+      marginPct: calc?.result?.marginPct ?? null,
+      meetsThreshold: calc?.meetsThreshold ?? null,
+      requiredMarginPct: calc?.requiredMarginPct ?? null,
+      imageCount,
+      reviewed,
+      missing,
+      offerId: d.allegro_offer_id,
+      lastError: d.last_error,
+      updatedAt: d.updated_at,
+      author: author?.full_name || author?.email || '—',
+      amazonUrl: d.amazon_url,
+      ean: extractEanFromParams(params),
+      amazonGallery: extractGallery(d.source_data),
+      autoQueue: parseAutoQueue(d.source_data),
       // To samo co polityka drafts_delete w bazie; tu tylko do pokazania przycisku.
-      canDelete: (!!session?.fullAccess || d.created_by === session?.userId) && !d.allegro_offer_id && !['APPROVED', 'CREATING', 'UNCERTAIN'].includes(d.status),
+      canDelete: (!!session.fullAccess || d.created_by === session.userId) && !d.allegro_offer_id && !['APPROVED', 'CREATING', 'UNCERTAIN'].includes(d.status),
     };
   });
 
@@ -54,9 +125,14 @@ export default async function DraftsPage() {
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-semibold">Szkice — {current.name}</h1>
-        <p className="text-sm text-muted-foreground">Kolejka szkiców konta {current.name}: braki, przegląd zdjęć, akceptacja i utworzenie oferty w Allegro.</p>
+        <p className="text-sm text-muted-foreground">Kolejka szkiców konta {current.name}: automatyczne przygotowanie z linków Amazon, szybka weryfikacja, akceptacja i utworzenie oferty w Allegro.</p>
       </div>
-      <DraftsQueue rows={rows} accountName={current.name} />
+      <DraftsQueue
+        rows={rows}
+        account={{ id: current.id, name: current.name }}
+        aiEnabled={!!process.env.ANTHROPIC_API_KEY}
+        chatgpt={chatgpt}
+      />
     </div>
   );
 }

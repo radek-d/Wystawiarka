@@ -2,13 +2,15 @@
 // Zdjęcia szkicu: galeria z Amazon do wyboru, upload z dysku, kolejność, zdjęcie główne, obrót, usuwanie
 // i ręczne potwierdzenie przeglądu (każda zmiana zestawu cofa potwierdzenie).
 import { useCallback, useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { ArrowDown, ArrowUp, Pencil, RotateCw, Star, Trash2, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Missing, Pill } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
 import { confirmImages, draftImages } from '@/app/(app)/lister/actions';
-import { ImageEditor } from './ImageEditor';
+
+const ImageEditor = dynamic(() => import('./ImageEditor').then((m) => m.ImageEditor), { ssr: false });
 
 type Img = { id: string; position: number; url: string | null; originalUrl: string | null; source: string; source_url: string | null };
 type State = { images: Img[]; version: number; review: { at: string; by: string | null } | null };
@@ -51,7 +53,12 @@ export function ImageWorkbench({ draftId, ensureDraft, gallery, editable }: {
     setState({ images: r.images, version: r.imageSetVersion, review: r.review });
   }, [draftId]);
   useEffect(() => {
-    if (draftId) draftImages(draftId).then((r) => setState({ images: r.images, version: r.imageSetVersion, review: r.review }));
+    if (!draftId) return;
+    let stale = false;
+    draftImages(draftId).then((r) => {
+      if (!stale) setState({ images: r.images, version: r.imageSetVersion, review: r.review });
+    });
+    return () => { stale = true; };
   }, [draftId]);
 
   async function run(label: string, fn: (id: string) => Promise<unknown>) {

@@ -12,6 +12,12 @@ const CONN: Record<string, { label: string; tone: 'ok' | 'warn' | 'bad' | 'neutr
   error: { label: 'Błąd połączenia', tone: 'bad' }, disconnected: { label: 'Niepołączone', tone: 'warn' },
 };
 
+function sanitizeQueryMessage(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  const cleaned = raw.replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  return cleaned || fallback;
+}
+
 export default async function DefaultsPage({ searchParams }: { searchParams: Promise<{ oauth?: string; message?: string }> }) {
   const { current, session } = await getWorkspace();
   if (!current) return <EmptyState title="Brak konta Allegro" />;
@@ -32,7 +38,7 @@ export default async function DefaultsPage({ searchParams }: { searchParams: Pro
         <p className="text-sm text-muted-foreground">Połączenie z Allegro ({current.environment === 'sandbox' ? 'sandbox' : 'produkcja'}) i wartości domyślne nowych ofert tego konta.</p>
       </div>
       {q.oauth === 'ok' && <p role="status" className="rounded-md border border-ok/30 bg-ok-soft p-2 text-sm text-ok">Konto połączone z Allegro.</p>}
-      {q.oauth === 'error' && <p role="alert" className="rounded-md border border-bad/30 bg-bad-soft p-2 text-sm text-bad">{q.message ?? 'Nie udało się połączyć konta'}</p>}
+      {q.oauth === 'error' && <p role="alert" className="rounded-md border border-bad/30 bg-bad-soft p-2 text-sm text-bad">{sanitizeQueryMessage(q.message, 'Nie udało się połączyć konta')}</p>}
 
       <section className="space-y-2 rounded-xl border bg-background p-4">
         <div className="flex flex-wrap items-center gap-2">

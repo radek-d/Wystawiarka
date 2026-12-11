@@ -23,16 +23,25 @@ export function LiveMarginPanel({ accountId, categoryId, purchaseGross, price, o
   const [text, setText] = useState(price != null ? String(price).replace('.', ',') : '');
   // Ostatnia cena podpowiedziana automatycznie i dla jakich danych — ręcznie wpisanej ceny nie nadpisujemy.
   const auto = useRef<{ key: string; price: number } | null>(null);
+  const lastFetchedRef = useRef<string | null>(null);
+  const suggestReqRef = useRef(0);
 
   useEffect(() => {
     if (!categoryId || !price) return;
+    const fetchKey = `${accountId}|${categoryId}|${price}|${purchaseGross ?? ''}`;
+    if (lastFetchedRef.current === fetchKey) return;
     // Odpowiedź dla starszych danych może przyjść po nowszej — wtedy ją pomijamy.
     let stale = false;
     const t = setTimeout(() => {
       setLoading(true);
       setError(null);
       api<Resp>('/api/allegro/commission', { json: { account: accountId, categoryId, priceGross: price, purchaseGross } })
-        .then((r) => { if (!stale) setData(r); })
+        .then((r) => {
+          if (!stale) {
+            lastFetchedRef.current = fetchKey;
+            setData(r);
+          }
+        })
         .catch((e) => { if (!stale) { setData(null); setError(e instanceof ApiError ? e.message : 'Brak wyceny prowizji'); } })
         .finally(() => { if (!stale) setLoading(false); });
     }, 600);
@@ -41,18 +50,33 @@ export function LiveMarginPanel({ accountId, categoryId, purchaseGross, price, o
 
   async function suggest(key?: string) {
     if (!categoryId || purchaseGross == null) return;
+    const reqId = ++suggestReqRef.current;
     setLoading(true);
     setError(null);
     try {
       const r = await api<Resp>('/api/allegro/commission', { json: { account: accountId, categoryId, priceGross: price || Math.max(purchaseGross, 1), purchaseGross, suggest: true } });
+      if (reqId !== suggestReqRef.current) return;
       if (!r.suggestion) { setError('Nie znaleziono ceny spełniającej próg marży'); return; }
-      onPrice(r.suggestion.priceGross);
-      setText(r.suggestion.priceGross.toFixed(2).replace('.', ','));
-      auto.current = { key: key ?? `${categoryId}|${purchaseGross}`, price: r.suggestion.priceGross };
+      const sug = r.suggestion;
+      const meets = (sug.result.marginPct ?? 0) >= sug.requiredMarginPct && sug.result.profitNet >= MIN_PROFIT_NET;
+      lastFetchedRef.current = `${accountId}|${categoryId}|${sug.priceGross}|${purchaseGross}`;
+      setData({
+        commissionGross: sug.commissionGross,
+        deliveryFeeGross: r.deliveryFeeGross,
+        result: sug.result,
+        requiredMarginPct: sug.requiredMarginPct,
+        meetsThreshold: meets,
+        suggestion: sug,
+        readAt: r.readAt,
+      });
+      onPrice(sug.priceGross);
+      setText(sug.priceGross.toFixed(2).replace('.', ','));
+      auto.current = { key: key ?? `${categoryId}|${purchaseGross}`, price: sug.priceGross };
     } catch (e) {
+      if (reqId !== suggestReqRef.current) return;
       setError(e instanceof ApiError ? e.message : 'Nie udało się wyliczyć ceny');
     } finally {
-      setLoading(false);
+      if (reqId === suggestReqRef.current) setLoading(false);
     }
   }
 

@@ -9,6 +9,12 @@ export const metadata: Metadata = { title: 'Generowanie ofert' };
 
 type Conn = { status: string; plan_usage: boolean; email: string | null; last_error: string | null; connected_at: string };
 
+function sanitizeQueryMessage(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  const cleaned = raw.replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  return cleaned || fallback;
+}
+
 export default async function AiSettingsPage({ searchParams }: { searchParams: Promise<{ oauth?: string; message?: string; disconnected?: string }> }) {
   const q = await searchParams;
   const sb = await supabaseServer();
@@ -30,7 +36,7 @@ export default async function AiSettingsPage({ searchParams }: { searchParams: P
       </div>
       {q.oauth === 'ok' && <p role="status" className="rounded-md border border-ok/30 bg-ok-soft p-2 text-sm text-ok">Konto ChatGPT połączone. Możesz używać „Generuj z ChatGPT” w kreatorze.</p>}
       {q.oauth === 'no_plan' && <p role="alert" className="rounded-md border border-warn/30 bg-warn-soft p-2 text-sm text-warn">Konto połączone, ale bez zgody na korzystanie z planu ChatGPT. Połącz ponownie i zaakceptuj użycie planu.</p>}
-      {q.oauth === 'error' && <p role="alert" className="rounded-md border border-bad/30 bg-bad-soft p-2 text-sm text-bad">{q.message ?? 'Nie udało się połączyć konta ChatGPT'}</p>}
+      {q.oauth === 'error' && <p role="alert" className="rounded-md border border-bad/30 bg-bad-soft p-2 text-sm text-bad">{sanitizeQueryMessage(q.message, 'Nie udało się połączyć konta ChatGPT')}</p>}
       {q.disconnected === 'ok' && <p role="status" className="rounded-md border p-2 text-sm">Konto ChatGPT odłączone, a dostęp aplikacji unieważniony w OpenAI.</p>}
       {q.disconnected === 'local' && <p role="status" className="rounded-md border border-warn/30 bg-warn-soft p-2 text-sm text-warn">Konto odłączone w Wystawiarce. Nie udało się potwierdzić unieważnienia w OpenAI — możesz usunąć aplikację w ustawieniach ChatGPT.</p>}
 

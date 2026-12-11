@@ -23,6 +23,12 @@ export function ImageEditor({ open, onOpenChange, title, url, originalUrl, onSav
   const last = useRef<{ x: number; y: number } | null>(null);
   const pointer = useRef<number | null>(null);
   const rect = useRef<{ start: { x: number; y: number }; before: ImageData } | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const [status, setStatus] = useState('Wczytuję zdjęcie…');
   const [loaded, setLoaded] = useState(false);
@@ -41,24 +47,30 @@ export function ImageEditor({ open, onOpenChange, title, url, originalUrl, onSav
   const paint = () => maskRef.current!.getContext('2d', { willReadFrequently: true })!;
   const syncHist = () => setHist({ undo: history.current.length, redo: future.current.length });
 
-  const draw = useCallback(async (src: string, label: string) => {
+  const draw = useCallback(async (src: string, label: string, isCancelled?: () => boolean) => {
     setLoaded(false);
     setStatus('Wczytuję zdjęcie…');
     try {
       const res = await fetch(src);
       if (!res.ok) throw new Error();
       const bmp = await createImageBitmap(await res.blob());
-      const photo = photoRef.current!;
-      const mask = maskRef.current!;
+      if (!mountedRef.current || !photoRef.current || !maskRef.current || isCancelled?.()) {
+        bmp.close();
+        return;
+      }
+      const photo = photoRef.current;
+      const mask = maskRef.current;
       photo.width = mask.width = bmp.width;
       photo.height = mask.height = bmp.height;
       photo.getContext('2d', { willReadFrequently: true })!.drawImage(bmp, 0, 0);
       bmp.close();
-      setWidth(bmp.width);
+      setWidth(photo.width);
       setLoaded(true);
       setStatus(`${label} · ${photo.width} × ${photo.height} px`);
     } catch {
-      setStatus('Nie udało się wczytać zdjęcia. Zamknij edytor i spróbuj ponownie.');
+      if (mountedRef.current && !isCancelled?.()) {
+        setStatus('Nie udało się wczytać zdjęcia. Zamknij edytor i spróbuj ponownie.');
+      }
     }
   }, []);
 
@@ -71,8 +83,9 @@ export function ImageEditor({ open, onOpenChange, title, url, originalUrl, onSav
     setHist({ undo: 0, redo: 0 });
     setEdited(false); setBrighten(false); setHasMask(false); setZoom(100);
     // Płótna istnieją dopiero po zamontowaniu treści okna.
-    const t = setTimeout(() => draw(url, 'Bieżąca wersja'), 0);
-    return () => clearTimeout(t);
+    let cancelled = false;
+    const t = setTimeout(() => { void draw(url, 'Bieżąca wersja', () => cancelled); }, 0);
+    return () => { cancelled = true; clearTimeout(t); };
   }, [open, url, draw]);
 
   function snapshot() {
@@ -174,6 +187,7 @@ export function ImageEditor({ open, onOpenChange, title, url, originalUrl, onSav
     clearMask();
     setBrighten(false);
     await draw(originalUrl ?? url, originalUrl ? 'Oryginał' : 'Bieżąca wersja');
+    if (!mountedRef.current) return;
     setEdited(!!originalUrl);
     setStatus('Przywrócono oryginał. Zapisz, aby użyć go w ofercie.');
   }

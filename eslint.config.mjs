@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "GaleriaAmazon-Chrome-2.8.3/**",
+    "extension/**",
   ]),
 ]);
 

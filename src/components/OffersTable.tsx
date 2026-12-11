@@ -3,6 +3,7 @@ import { Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { formatPLN, formatPct } from '@/lib/pricingCalculator';
 import { OFFER_LIMITS, type OfferFilter, type OfferRow } from '@/lib/offers';
+import { safeHttpsUrl } from '@/lib/safeUrl';
 import { Pill } from '@/components/common';
 import { buttonVariants } from '@/components/ui/button';
 import { AutoSubmit } from '@/components/AutoSubmit';
@@ -18,7 +19,7 @@ const select = 'h-9 rounded-lg border bg-background px-3 text-sm';
 
 export function OfferFilters({ categories, value }: { categories: string[]; value: OfferFilter }) {
   return (
-    <form role="search" className="flex flex-wrap gap-2">
+    <form key={`${value.q ?? ''}|${value.cat ?? ''}|${value.status ?? ''}|${value.sort ?? ''}|${value.limit ?? ''}`} role="search" className="flex flex-wrap gap-2">
       <label className="relative min-w-60 flex-1">
         <span className="sr-only">Szukaj ofert</span>
         <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
@@ -51,6 +52,7 @@ export function OffersTable({ rows, web, remove, edit }: { rows: OfferRow[]; web
         <tbody>
           {rows.map((o) => {
             const s = OFFER_STATUS[o.status ?? ''] ?? { label: o.status ?? '—', tone: 'neutral' as const };
+            const amazonHref = safeHttpsUrl(o.amazonUrl);
             return (
               <tr key={o.id} className="border-t">
                 <td className="px-5 py-3">
@@ -64,8 +66,8 @@ export function OffersTable({ rows, web, remove, edit }: { rows: OfferRow[]; web
                       <p className="text-xs text-muted-foreground">
                         <a href={`${web}/oferta/${o.allegroOfferId}`} target="_blank" rel="noreferrer" className="hover:underline">AL {o.allegroOfferId}</a>
                         {' '}
-                        {o.amazonUrl
-                          ? <a href={o.amazonUrl} target="_blank" rel="noreferrer" className="font-medium text-primary hover:underline">Amazon</a>
+                        {amazonHref
+                          ? <a href={amazonHref} target="_blank" rel="noreferrer" className="font-medium text-primary hover:underline">Amazon</a>
                           : <span className="text-warn">brak linku Amazon</span>}
                       </p>
                     </div>

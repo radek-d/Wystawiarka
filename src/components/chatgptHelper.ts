@@ -1,6 +1,6 @@
 'use client';
 // Rozmowa przeglądarki z lokalnym pomocnikiem ChatGPT (tools/chatgpt-helper) na komputerze pracownika.
-import { useCallback, useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { ApiError } from '@/lib/clientApi';
 
 export const HELPER_URL = process.env.NEXT_PUBLIC_CHATGPT_HELPER_URL ?? 'http://127.0.0.1:47615';
@@ -20,25 +20,65 @@ async function helperFetch<T>(path: string, init?: RequestInit & { timeout?: num
   return data as T;
 }
 
-/** Stan pomocnika; odświeża się po powrocie do karty (np. po zalogowaniu w nowej karcie). */
-export function useHelperStatus() {
-  const [status, setStatus] = useState<HelperStatus>({ state: 'checking' });
-  const refresh = useCallback(async () => {
+const SERVER_SNAPSHOT: HelperStatus = { state: 'checking' };
+let cachedStatus: HelperStatus = SERVER_SNAPSHOT;
+let inflight: Promise<void> | null = null;
+let hasFetched = false;
+const listeners = new Set<() => void>();
+let focusAttached = false;
+
+function emitStatus() {
+  for (const listener of listeners) listener();
+}
+
+function refreshHelperStatus(): Promise<void> {
+  if (inflight) return inflight;
+  inflight = (async () => {
     try {
       const s = await helperFetch<{ connected: boolean; planUsage: boolean; email: string | null; manageUsageUrl: string }>('/status');
-      setStatus(s.connected ? { state: 'connected', planUsage: s.planUsage, email: s.email, manageUsageUrl: s.manageUsageUrl } : { state: 'disconnected' });
+      cachedStatus = s.connected
+        ? { state: 'connected', planUsage: s.planUsage, email: s.email, manageUsageUrl: s.manageUsageUrl }
+        : { state: 'disconnected' };
     } catch (e) {
-      setStatus(e instanceof ApiError && e.code === 'ORIGIN_NOT_ALLOWED' ? { state: 'origin_blocked', message: e.message } : { state: 'offline' });
+      cachedStatus = e instanceof ApiError && e.code === 'ORIGIN_NOT_ALLOWED'
+        ? { state: 'origin_blocked', message: e.message }
+        : { state: 'offline' };
+    } finally {
+      hasFetched = true;
+      inflight = null;
+      emitStatus();
     }
-  }, []);
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- pierwszy odczyt stanu zewnętrznego procesu
-    refresh();
-    const onFocus = () => refresh();
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [refresh]);
-  return { status, refresh };
+  })();
+  return inflight;
+}
+
+const onWindowFocus = () => { void refreshHelperStatus(); };
+
+function subscribeStatus(listener: () => void) {
+  listeners.add(listener);
+  if (typeof window !== 'undefined' && !focusAttached) {
+    focusAttached = true;
+    window.addEventListener('focus', onWindowFocus);
+  }
+  if (typeof window !== 'undefined' && !hasFetched && !inflight) {
+    void refreshHelperStatus();
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && focusAttached && typeof window !== 'undefined') {
+      focusAttached = false;
+      window.removeEventListener('focus', onWindowFocus);
+    }
+  };
+}
+
+const getSnapshot = () => cachedStatus;
+const getServerSnapshot = () => SERVER_SNAPSHOT;
+
+/** Stan pomocnika współdzielony między wszystkimi komponentami; jeden listener `focus` na okno. */
+export function useHelperStatus() {
+  const status = useSyncExternalStore(subscribeStatus, getSnapshot, getServerSnapshot);
+  return { status, refresh: refreshHelperStatus };
 }
 
 export const helperLogout = () => helperFetch('/logout', { method: 'POST' });

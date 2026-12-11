@@ -107,12 +107,14 @@ export function useAutoQueueRunner(opts: {
   const aiReady = aiLabel !== 'Brak AI';
 
   const setStage = useCallback(async (draftId: string, meta: AutoQueueMeta) => {
-    setLiveStages((prev) => ({ ...prev, [draftId]: meta }));
+    const step = meta.step.slice(0, 200);
+    const error = meta.error ? meta.error.slice(0, 500) : null;
+    setLiveStages((prev) => ({ ...prev, [draftId]: { ...meta, step, error } }));
     await updateAutoQueueStage({
       draftId,
       state: meta.state,
-      step: meta.step,
-      error: meta.error ?? null,
+      step,
+      error,
     }).catch(() => {});
   }, []);
 

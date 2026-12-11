@@ -8,6 +8,7 @@ import { switchAccount, signOut } from '@/app/actions';
 import type { Account } from '@/lib/accounts';
 import { ROLE_LABEL } from '@/lib/status';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { DeliveryRefresher } from '@/components/DeliveryRefresher';
 
 type Props = {
   accounts: Account[];
@@ -139,6 +140,7 @@ export function AppShell({ accounts, current, user, children }: Props) {
             </span>
           )}
           <ThemeToggle />
+          <DeliveryRefresher />
         </header>
         <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-8 md:px-8" aria-busy={pending}>
           {pending ? (

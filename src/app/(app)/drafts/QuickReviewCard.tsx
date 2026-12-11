@@ -13,7 +13,7 @@ import { api, ApiError } from '@/lib/clientApi';
 import { isValidGtin, normalizeGtin } from '@/lib/allegroParams';
 import { formatPct, formatPLN } from '@/lib/pricingCalculator';
 import { confirmImages, draftImages } from '@/app/(app)/lister/actions';
-import { setDraftQuickFields } from './actions';
+import { eanInCatalog, setDraftQuickFields } from './actions';
 
 const ImageEditor = dynamic(() => import('@/components/lister/ImageEditor').then((m) => m.ImageEditor), { ssr: false });
 
@@ -89,6 +89,18 @@ export function QuickReviewCard({
   const [priceText, setPriceText] = useState(draft.price != null ? draft.price.toFixed(2).replace('.', ',') : '');
   const [savedPrice, setSavedPrice] = useState<number | null>(draft.price);
   const [eanText, setEanText] = useState(draft.ean);
+  const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof eanInCatalog>> | null>(null);
+  const checkCatalog = useCallback((ean: string) => {
+    if (!ean) { setCatalog(null); return; }
+    void eanInCatalog({ draftId: draft.id, ean }).then(setCatalog);
+  }, [draft.id]);
+  // EAN zapisany wcześniej (np. przez kolejkę) też sprawdzamy od razu po otwarciu karty.
+  useEffect(() => {
+    if (!draft.ean) return;
+    let stale = false;
+    void eanInCatalog({ draftId: draft.id, ean: draft.ean }).then((r) => { if (!stale) setCatalog(r); });
+    return () => { stale = true; };
+  }, [draft.id, draft.ean]);
   const [savedEan, setSavedEan] = useState(draft.ean);
   const [localUpdatedAt, setLocalUpdatedAt] = useState<string | null>(null);
   const updatedAt = localUpdatedAt && localUpdatedAt > draft.updatedAt ? localUpdatedAt : draft.updatedAt;
@@ -215,6 +227,7 @@ export function QuickReviewCard({
       }
       setSavedEan(res.ean);
       setEanText(res.ean);
+      if (eanDirty) checkCatalog(res.ean);
       setMargin({
         marginPct: res.marginPct,
         meetsThreshold: res.meetsThreshold,
@@ -473,6 +486,17 @@ export function QuickReviewCard({
             placeholder="8, 12, 13 lub 14 cyfr"
             onChange={(e) => setEanText(e.target.value)}
           />
+          {catalog?.ok && catalog.products.length > 0 && !eanDirty && (
+            <div role="alert" className="rounded-md border border-bad/30 bg-bad-soft p-2 text-xs text-bad">
+              <p className="font-medium">Ten EAN jest już zajęty w katalogu Allegro:</p>
+              <ul className="mt-0.5 list-disc pl-4">
+                {catalog.products.slice(0, 3).map((p) => <li key={p.id}>{p.name}{p.category && <> ({p.category})</>}</li>)}
+              </ul>
+              <p className="mt-0.5">Jeśli to inny produkt, wpisz właściwy EAN. Z zajętym kodem Allegro nie przyjmie nowej oferty.</p>
+            </div>
+          )}
+          {catalog?.ok && catalog.products.length === 0 && !eanDirty && savedEan && <Pill tone="ok">Wolny w katalogu Allegro</Pill>}
+          {catalog && !catalog.ok && <p className="text-xs text-muted-foreground">Nie udało się sprawdzić EAN w Allegro: {catalog.error}</p>}
         </div>
       </div>
 

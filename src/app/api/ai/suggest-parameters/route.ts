@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { models, runAiJob } from '@/lib/aiOfferGenerator';
 import { categoryParameters } from '@/lib/allegroClient';
 import {
-  autoMatchParameters, checkParam, fullyConfirmed, isBrandParam, isConditionParam, normText as norm, type ParamValue,
+  autoMatchParameters, checkParam, isRequired, fullyConfirmed, isBrandParam, isConditionParam, isPackagingParam, normText as norm, type ParamValue,
 } from '@/lib/allegroParams';
 import { acceptLocalOutput, runChatgptJob } from '@/lib/chatgptClient';
 import { jsonSchemaOf } from '@/lib/chatgptPlan';
@@ -55,7 +55,7 @@ export async function POST(req: Request) {
     const defs = (await categoryParameters(b.account, b.categoryId)).filter((d) => !b.filledIds.includes(d.id));
     if (!defs.length) return Response.json({ suggestions: [], rejected: [] });
     const brief = defs.map((d) => ({
-      id: d.id, name: d.name, type: d.type, unit: d.unit, required: d.required,
+      id: d.id, name: d.name, type: d.type, unit: d.unit, required: isRequired(d),
       ...(d.dictionary ? { dictionary: d.dictionary.slice(0, 150).map((x) => [x.id, x.value]) } : {}),
       ...(d.restrictions ? { restrictions: d.restrictions } : {}),
     }));
@@ -88,10 +88,10 @@ export async function POST(req: Request) {
     const facts = norm(b.facts);
     for (const sug of output.suggestions) {
       const def = byId.get(sug.id);
-      if (!def || matchedIds.has(def.id) || isConditionParam(def) || isBrandParam(def)) continue;
+      if (!def || matchedIds.has(def.id) || isConditionParam(def) || isBrandParam(def) || isPackagingParam(def)) continue;
       // Cały cytat w danych produktu i wartość w cytacie. Wymagane pola pokazujemy jako odrzucone, opcjonalne pomijamy po cichu.
       if (!fullyConfirmed(def, sug, facts)) {
-        if (def.required) rejected.push({ id: sug.id, name: def.name, error: 'Brak potwierdzenia w danych produktu' });
+        if (isRequired(def)) rejected.push({ id: sug.id, name: def.name, error: 'Brak potwierdzenia w danych produktu' });
         continue;
       }
       const check = checkParam(def, { valueId: sug.valueId || null, value: sug.value || null });

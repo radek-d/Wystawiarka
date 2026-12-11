@@ -10,12 +10,13 @@ import { Pill } from '@/components/common';
 import { useHelperStatus } from '@/components/chatgptHelper';
 import { api, ApiError } from '@/lib/clientApi';
 import { autoGenerateOffer, autoSelectCategory, autoSuggestParameters, type AiRuntime } from '@/lib/autoAiClient';
-import { isExtensionReady, pingExtension, importViaExtension } from '@/lib/extensionBridge';
+import { isExtensionReady, pingExtension, importViaExtension, type ExtensionAmazonPayload } from '@/lib/extensionBridge';
+import { daysBetween, parseDeliveryDate } from '@/lib/amazonDelivery';
 import { parseBatchAmazonUrls } from '@/lib/autoQueueHelpers';
 import type { AmazonLink, AmazonProduct } from '@/lib/amazonSource';
 import type { ProductFacts } from '@/lib/offerContent';
 import { draftImages, saveDraft } from '@/app/(app)/lister/actions';
-import { createQueuedDrafts, updateAutoQueueStage } from './actions';
+import { createQueuedDrafts, saveAmazonDelivery, updateAutoQueueStage } from './actions';
 
 export type AutoQueueMeta = {
   state: 'queued' | 'running' | 'ready' | 'error';
@@ -47,6 +48,12 @@ export type AutoQueueRunner = {
   stopQueue: () => void;
 };
 
+type QueueItem = { draftId: string; url: string; extensionProduct?: ExtensionAmazonPayload; variant?: boolean };
+
+/** Warianty z terminem dostawy różnym od głównego o najwyżej tyle dni dostają własny szkic. */
+const VARIANT_MAX_DELIVERY_DIFF_DAYS = 1;
+const MAX_VARIANTS = 20;
+
 function describeError(e: unknown, fallback: string): string {
   if (e instanceof ApiError) return e.message;
   if (e instanceof Error && e.message) return e.message;
@@ -67,7 +74,8 @@ export function useAutoQueueRunner(opts: {
   const [liveStages, setLiveStages] = useState<Record<string, AutoQueueMeta>>({});
   const [remainingCount, setRemainingCount] = useState(0);
 
-  const queueRef = useRef<{ draftId: string; url: string }[]>([]);
+  const queueRef = useRef<QueueItem[]>([]);
+  const seenAsinsRef = useRef(new Set<string>());
   const processingRef = useRef(false);
   const stopRef = useRef(false);
 
@@ -126,12 +134,54 @@ export function useAutoQueueRunner(opts: {
     }).catch(() => {});
   }, []);
 
-  const runDraftPipeline = useCallback(async (draftId: string, url: string) => {
+  /**
+   * Dla każdego innego wariantu karty (kolor, rozmiar…) odczytuje przez wtyczkę jego termin dostawy i dodaje do kolejki
+   * te, których dostawa różni się od głównej najwyżej o 1 dzień. Zwraca krótką notkę do kroku szkicu głównego.
+   */
+  const queueVariants = useCallback(async (draftId: string, product: AmazonProduct): Promise<string | null> => {
+    const others = (product.variants ?? []).filter((v) => !seenAsinsRef.current.has(v.asin)).slice(0, MAX_VARIANTS);
+    if (!others.length) return null;
+    const mainDate = parseDeliveryDate(product.deliveryText, product.readAt);
+    if (!mainDate) return `Warianty (${others.length}) pominięte: brak terminu dostawy na Amazon`;
+    if (!(isExtensionReady() || (await pingExtension(1500)))) return `Warianty (${others.length}) pominięte: wtyczka nieaktywna`;
+    const matching: { url: string; extensionProduct: ExtensionAmazonPayload }[] = [];
+    let skipped = 0;
+    for (const [i, v] of others.entries()) {
+      if (stopRef.current) break;
+      seenAsinsRef.current.add(v.asin);
+      await setStage(draftId, { state: 'running', step: `Sprawdzanie wariantów ${i + 1}/${others.length}: ${v.label}` });
+      const url = `https://www.${product.link.marketplace}/dp/${v.asin}`;
+      try {
+        const raw = await importViaExtension(url);
+        const date = parseDeliveryDate(raw.deliveryText, new Date().toISOString());
+        if (date && daysBetween(mainDate, date) <= VARIANT_MAX_DELIVERY_DIFF_DAYS) matching.push({ url, extensionProduct: raw });
+        else skipped++;
+      } catch {
+        skipped++;
+      }
+    }
+    let added = 0;
+    if (matching.length) {
+      const res = await createQueuedDrafts({ accountId: opts.accountId, urls: matching.map((m) => m.url), skipExisting: true });
+      if (res.ok) {
+        for (const it of res.items) {
+          setLiveStages((prev) => ({ ...prev, [it.draftId]: { state: 'queued', step: 'Wariant — oczekuje w kolejce' } }));
+          queueRef.current.push({ draftId: it.draftId, url: it.url, variant: true, extensionProduct: matching.find((m) => m.url === it.url)?.extensionProduct });
+        }
+        added = res.items.length;
+        skipped += res.skipped.length;
+        setRemainingCount(queueRef.current.length);
+      }
+    }
+    return `Warianty: dodano ${added}, pominięto ${skipped} (inny termin dostawy, brak dostępności lub już są)`;
+  }, [opts.accountId, setStage]);
+
+  const runDraftPipeline = useCallback(async ({ draftId, url, extensionProduct, variant }: QueueItem) => {
     const rt = runtimeRef.current;
     try {
-      // 1/5 Pobieranie z Amazon
+      // 1/5 Pobieranie z Amazon (wariant ma już dane odczytane przy sprawdzaniu terminu dostawy)
       await setStage(draftId, { state: 'running', step: '1/5 Pobieranie z Amazon…' });
-      let imp = await api<ImportResponse>('/api/amazon/import', { json: { url } });
+      let imp = await api<ImportResponse>('/api/amazon/import', { json: extensionProduct ? { url, extensionProduct } : { url } });
       if (!imp.product) {
         const hasExt = isExtensionReady() || (await pingExtension(1500));
         if (hasExt) {
@@ -295,6 +345,16 @@ export function useAutoQueueRunner(opts: {
           ...prev,
           [draftId]: { state: 'ready', step: readyStep, error: nonPlnNote },
         }));
+        // Termin dostawy z amazon.pl zapisujemy od razu (z niego wynika czas wysyłki w Allegro).
+        if (product.deliveryText !== undefined) await saveAmazonDelivery({ draftId, deliveryText: product.deliveryText ?? null }).catch(() => {});
+        if (!variant && product.variants?.length) {
+          seenAsinsRef.current.add(link.asin);
+          const note = await queueVariants(draftId, product).catch((e) => `Warianty: błąd sprawdzania (${describeError(e, 'nieznany')})`);
+          if (note) {
+            await setStage(draftId, { state: 'ready', step: `${readyStep} · ${note}`, error: nonPlnNote });
+            toast.info(note);
+          }
+        }
       }
       router.refresh();
     } catch (e) {
@@ -302,7 +362,7 @@ export function useAutoQueueRunner(opts: {
       await setStage(draftId, { state: 'error', step: 'Błąd automatu', error: reason });
       router.refresh();
     }
-  }, [opts.accountId, router, setStage]);
+  }, [opts.accountId, queueVariants, router, setStage]);
 
   const drainQueue = useCallback(async () => {
     if (processingRef.current) return;
@@ -314,7 +374,7 @@ export function useAutoQueueRunner(opts: {
         const next = queueRef.current.shift()!;
         setRemainingCount(queueRef.current.length);
         setActiveDraftId(next.draftId);
-        await runDraftPipeline(next.draftId, next.url);
+        await runDraftPipeline(next);
       }
     } finally {
       processingRef.current = false;
@@ -351,6 +411,7 @@ export function useAutoQueueRunner(opts: {
         [it.draftId]: { state: 'queued', step: 'Oczekuje w kolejce' },
       }));
       queueRef.current.push({ draftId: it.draftId, url: it.url });
+      seenAsinsRef.current.add(it.asin);
     }
     setRemainingCount(queueRef.current.length);
     router.refresh();
@@ -425,11 +486,12 @@ export function AutoQueuePanel({
         <Pill tone={runner.extensionActive ? 'ok' : 'warn'}>
           {runner.extensionActive ? 'Wtyczka aktywna' : 'Brak wtyczki — tylko odczyt serwerowy'}
         </Pill>
+        {!runner.extensionActive && <a href="/settings/ai#instalacja" className="text-xs underline">Zainstaluj wtyczkę</a>}
         <Pill tone={runner.aiReady ? 'ok' : 'bad'}>AI: {runner.aiLabel}</Pill>
       </div>
 
       <p className="text-xs text-muted-foreground">
-        Wklej jeden lub wiele linków Amazon (po jednym w linii, maks. 30 naraz). Automat pobierze produkt, wgra zdjęcia, dobierze kategorię, wygeneruje opis i parametry oraz wyliczy cenę ,99. Następnie sprawdzisz tylko Zdjęcia, Cenę i EAN.
+        Wklej jeden lub wiele linków Amazon (po jednym w linii, maks. 30 naraz). Automat pobierze produkt, wgra zdjęcia, dobierze kategorię, wygeneruje opis i parametry oraz wyliczy cenę ,99. Następnie sprawdzisz tylko Zdjęcia, Cenę i EAN. Warianty produktu (kolor, rozmiar…) z dostawą w tym samym terminie lub o dzień później dostaną własne szkice.
       </p>
 
       <Textarea

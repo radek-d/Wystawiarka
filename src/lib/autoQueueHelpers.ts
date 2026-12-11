@@ -17,7 +17,8 @@ export function parseBatchAmazonUrls(rawText: string): { valid: BatchAmazonUrl[]
     const line = rawLine.trim();
     if (!line) continue;
     const link = normalizeAmazonUrl(line);
-    if (!link) {
+    // Sprzedajemy tylko z amazon.pl (decyzja Tomka 11.12.2026).
+    if (!link || link.marketplace !== 'amazon.pl') {
       invalid.push(line);
       continue;
     }

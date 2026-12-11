@@ -11,15 +11,15 @@ const FIELDS: { key: DefaultKey; label: string; preferred: string; required: boo
   { key: 'handling_time', label: 'Czas wysyłki', preferred: '24 godziny', required: true },
   { key: 'return_policy', label: 'Warunki zwrotu', preferred: 'Zwroty', required: true },
   { key: 'implied_warranty', label: 'Reklamacje (rękojmia)', preferred: '', required: true },
-  { key: 'warranty', label: 'Gwarancja', preferred: '', required: false },
+  { key: 'warranty', label: 'Gwarancja', preferred: '', required: true },
   { key: 'responsible_person', label: 'Osoba odpowiedzialna (GPSR)', preferred: 'SUCCESS COURIER SL', required: true },
   { key: 'responsible_producer', label: 'Producent odpowiedzialny (GPSR)', preferred: 'zhouyuanxing', required: true },
-  { key: 'invoice', label: 'Opcje faktury', preferred: 'Faktura VAT', required: false },
-  { key: 'tax_subject', label: 'Przedmiot oferty (VAT)', preferred: 'Towar', required: false },
-  { key: 'tax_rate_cz', label: 'Stawka VAT Czechy', preferred: '21%', required: false },
-  { key: 'wholesale_price_list', label: 'Cennik hurtowy (rabat B2B)', preferred: 'Rabat', required: false },
-  { key: 'additional_services', label: 'Usługi dodatkowe', preferred: 'Zapakuj na prezent', required: false },
-  { key: 'stock', label: 'Liczba sztuk', preferred: '100 szt.', required: false },
+  { key: 'invoice', label: 'Opcje faktury', preferred: 'Faktura VAT', required: true },
+  { key: 'tax_subject', label: 'Przedmiot oferty (VAT)', preferred: 'Towar', required: true },
+  { key: 'tax_rate_cz', label: 'Stawka VAT Czechy', preferred: '21%', required: true },
+  { key: 'wholesale_price_list', label: 'Cennik hurtowy (rabat B2B)', preferred: 'Rabat', required: true },
+  { key: 'additional_services', label: 'Usługi dodatkowe', preferred: 'Zapakuj na prezent', required: true },
+  { key: 'stock', label: 'Liczba sztuk', preferred: '100 szt.', required: true },
 ];
 
 type Saved = { key: string; value_id: string; value_name: string };

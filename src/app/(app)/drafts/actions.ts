@@ -3,12 +3,13 @@
 // zwrot do poprawy z powodem, sprawdzenie stanu operacji w Allegro.
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { categoryParameters } from '@/lib/allegroClient';
-import { extractEanFromParams, type ParamValue } from '@/lib/allegroParams';
+import { categoryParameters, productsByGtin } from '@/lib/allegroClient';
+import { extractEanFromParams, isValidGtin, normalizeGtin, type ParamValue } from '@/lib/allegroParams';
 import { applyEanToParameters, parseBatchAmazonUrls } from '@/lib/autoQueueHelpers';
 import { confirmPendingCreate, createOfferFromDraft } from '@/lib/offerPublisher';
+import { DELIVERY_REFRESH_HOURS, recordDelivery } from '@/lib/deliverySync';
 import { calculationSnapshot, type CalculationSnapshot } from '@/lib/pricingServer';
-import { ConfigError, HttpError, requireSession, supabaseServer } from '@/lib/supabase';
+import { ConfigError, HttpError, requireSession, supabaseAdmin, supabaseServer } from '@/lib/supabase';
 
 const Items = z.array(z.object({ id: z.uuid(), updatedAt: z.string(), price: z.number() })).min(1).max(50);
 
@@ -91,26 +92,39 @@ const MAX_AUTO_QUEUE_BATCH = 30;
 const CreateQueuedDraftsInput = z.object({
   accountId: z.uuid(),
   urls: z.array(z.string().max(2000)).min(1).max(100),
+  /** Warianty: pomija linki, które mają już szkic na tym koncie. */
+  skipExisting: z.boolean().optional(),
 });
 
 export async function createQueuedDrafts(input: {
   accountId: string;
   urls: string[];
+  skipExisting?: boolean;
 }): Promise<{ ok: true; items: { draftId: string; url: string; asin: string }[]; skipped: string[] } | { ok: false; error: string }> {
   try {
     const parsedInput = CreateQueuedDraftsInput.parse(input);
     await requireSession({ accountId: parsedInput.accountId });
 
     const { valid, invalid } = parseBatchAmazonUrls(parsedInput.urls.join('\n'));
-    const toCreate = valid.slice(0, MAX_AUTO_QUEUE_BATCH);
-    const overflow = valid.slice(MAX_AUTO_QUEUE_BATCH).map((v) => v.url);
-    const skipped = [...invalid, ...overflow];
+    const sb = await supabaseServer();
+    let candidates = valid;
+    const existing: string[] = [];
+    if (parsedInput.skipExisting) {
+      const { data: have } = await sb.from('drafts').select('amazon_url')
+        .eq('allegro_account_id', parsedInput.accountId).in('amazon_url', valid.map((v) => v.url));
+      const taken = new Set((have ?? []).map((h) => h.amazon_url));
+      candidates = valid.filter((v) => !taken.has(v.url));
+      existing.push(...valid.filter((v) => taken.has(v.url)).map((v) => v.url));
+      if (!candidates.length) return { ok: true, items: [], skipped: existing };
+    }
+    const toCreate = candidates.slice(0, MAX_AUTO_QUEUE_BATCH);
+    const overflow = candidates.slice(MAX_AUTO_QUEUE_BATCH).map((v) => v.url);
+    const skipped = [...invalid, ...overflow, ...existing];
 
     if (!toCreate.length) {
       return { ok: false, error: 'Brak poprawnych linków Amazon do dodania do kolejki.' };
     }
 
-    const sb = await supabaseServer();
     const rows = toCreate.map((item) => ({
       allegro_account_id: parsedInput.accountId,
       status: 'DRAFT' as const,
@@ -274,4 +288,70 @@ export async function setDraftQuickFields(input: {
     if (e instanceof z.ZodError) return { ok: false, error: 'Sprawdź podane wartości (cena musi być dodatnia, kod EAN poprawny).' };
     return { ok: false, error: message(e) };
   }
+}
+
+/** Czy EAN jest już zajęty w katalogu Allegro (konto szkicu). Tylko odczyt z Allegro. */
+export async function eanInCatalog(input: { draftId: string; ean: string }): Promise<
+  { ok: true; products: { id: string; name: string; category: string }[] } | { ok: false; error: string }
+> {
+  try {
+    const ean = normalizeGtin(input.ean);
+    if (!isValidGtin(ean)) return { ok: true, products: [] };
+    await requireSession();
+    const sb = await supabaseServer();
+    const { data: draft } = await sb.from('drafts').select('allegro_account_id').eq('id', input.draftId).maybeSingle();
+    if (!draft) return { ok: false, error: 'Nie znaleziono szkicu' };
+    await requireSession({ accountId: draft.allegro_account_id });
+    return { ok: true, products: await productsByGtin(draft.allegro_account_id, ean) };
+  } catch (e) {
+    return { ok: false, error: message(e) };
+  }
+}
+
+const SaveDeliveryInput = z.object({
+  draftId: z.uuid(),
+  deliveryText: z.string().max(300).nullable(),
+  error: z.string().max(500).nullish(),
+});
+
+/** Zapisuje termin dostawy odczytany przez wtyczkę z amazon.pl i (dla oferty z Wystawiarki) ustawia czas wysyłki w Allegro. */
+export async function saveAmazonDelivery(input: { draftId: string; deliveryText: string | null; error?: string | null }) {
+  try {
+    const parsed = SaveDeliveryInput.parse(input);
+    await requireSession();
+    const sb = await supabaseServer();
+    const { data: draft } = await sb.from('drafts').select('allegro_account_id').eq('id', parsed.draftId).maybeSingle();
+    if (!draft) return { ok: false as const, error: 'Nie znaleziono szkicu' };
+    await requireSession({ accountId: draft.allegro_account_id });
+    return await recordDelivery(parsed.draftId, parsed);
+  } catch (e) {
+    return { ok: false as const, error: message(e) };
+  }
+}
+
+/**
+ * Szkice z linkiem amazon.pl do sprawdzenia terminu dostawy (oferty z Wystawiarki i szkice z ostatnich 30 dni),
+ * najdawniej sprawdzane najpierw. Wybrane od razu oznacza jako sprawdzane, żeby inne karty ich nie dublowały.
+ */
+export async function dueDeliveryChecks(limit = 5): Promise<{ draftId: string; url: string }[]> {
+  await requireSession();
+  const sb = await supabaseServer();
+  const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  const { data: drafts } = await sb.from('drafts').select('id, allegro_account_id, amazon_url')
+    .like('amazon_url', 'https://www.amazon.pl/%')
+    .or(`allegro_offer_id.not.is.null,updated_at.gte.${since}`)
+    .limit(1000);
+  if (!drafts?.length) return [];
+  const { data: checks } = await sb.from('draft_delivery').select('draft_id, checked_at').in('draft_id', drafts.map((d) => d.id));
+  const checkedAt = new Map((checks ?? []).map((c) => [c.draft_id, c.checked_at ? Date.parse(c.checked_at) : 0]));
+  const cutoff = Date.now() - DELIVERY_REFRESH_HOURS * 3_600_000;
+  // shortcut: 1000 szkiców na zapytanie i lekki wyścig między kartami; przy większej skali przenieść wybór do funkcji SQL z blokadą.
+  const due = drafts.filter((d) => (checkedAt.get(d.id) ?? 0) < cutoff)
+    .sort((a, b) => (checkedAt.get(a.id) ?? 0) - (checkedAt.get(b.id) ?? 0))
+    .slice(0, Math.min(Math.max(limit, 1), 20));
+  if (!due.length) return [];
+  const admin = supabaseAdmin();
+  const now = new Date().toISOString();
+  await admin.from('draft_delivery').upsert(due.map((d) => ({ draft_id: d.id, allegro_account_id: d.allegro_account_id, checked_at: now })));
+  return due.map((d) => ({ draftId: d.id, url: d.amazon_url! }));
 }

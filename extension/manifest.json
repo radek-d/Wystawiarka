@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Galeria Amazon (Wystawiarka — Chrome / Opera GX)",
-  "version": "2.9.1",
+  "version": "2.9.2",
   "description": "Panel z podglądem i pobieraniem zdjęć z oferty Amazon oraz mostek importu dla Wystawiarki (Chrome i Opera GX).",
   "permissions": [
     "downloads",

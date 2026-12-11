@@ -40,14 +40,17 @@ export function checkParam(def: AllegroParameter, v: { valueId?: string | null; 
 }
 
 /** Wymagane parametry oferty bez wartości (warunkowe requiredIf pomijamy — sprawdzi je Allegro przy walidacji). */
+/** Wymagany przez Allegro: dla oferty albo dla produktu (Wystawiarka zawsze zgłasza nowy produkt, więc oba się liczą). */
+export const isRequired = (d: AllegroParameter) => d.required || !!d.requiredForProduct;
+
 export function missingRequired(defs: AllegroParameter[], values: ParamValue[]) {
   const have = new Set(values.filter((v) => v.valuesIds?.length || v.values?.some((x) => x.trim())).map((v) => v.id));
-  return defs.filter((d) => d.required && !have.has(d.id));
+  return defs.filter((d) => isRequired(d) && !have.has(d.id));
 }
 
 /** Format pola parameters w żądaniu do Allegro. */
 export const toAllegroParameters = (values: ParamValue[]) =>
-  values.map(({ id, valuesIds, values: vals }) => (valuesIds?.length ? { id, valuesIds } : { id, values: vals ?? [] }));
+  values.map(({ id, valuesIds, values: vals }) => (valuesIds?.length ? { id, valuesIds, ...(vals?.length ? { values: vals } : {}) } : { id, values: vals ?? [] }));
 
 export const normText = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 
@@ -96,11 +99,21 @@ export function mirrorEanToModelFields(params: ParamValue[], defs: AllegroParame
   if (!ean) return params;
   let out = params;
   for (const def of defs) {
-    if (!def.required || def.type === 'dictionary' || !/^(model|kod producenta)$/i.test(def.name.trim())) continue;
-    const current = out.find((v) => v.id === def.id)?.values?.[0]?.trim() ?? '';
+    if (!isRequired(def) || !/^(model|kod producenta)$/i.test(def.name.trim())) continue;
+    const cur = out.find((v) => v.id === def.id);
+    const other = def.options?.ambiguousValueId;
+    // Wartość wybrana ze słownika (np. przez AI z karty produktu) albo wpisana ręcznie zostaje.
+    if (cur?.valuesIds?.some((id) => id !== other)) continue;
+    const current = cur?.values?.[0]?.trim() ?? '';
     if (current && current !== prevEan) continue;
-    const checked = checkParam(def, { value: ean });
-    if (checked.ok) out = [...out.filter((v) => v.id !== def.id), { ...checked.value, origin: 'user' }];
+    let next: ParamValue | null = null;
+    if (def.type === 'dictionary') {
+      if (def.options?.customValuesEnabled && other) next = { id: def.id, valuesIds: [other], values: [ean], origin: 'user' };
+    } else {
+      const checked = checkParam(def, { value: ean });
+      if (checked.ok) next = { ...checked.value, origin: 'user' };
+    }
+    if (next) out = [...out.filter((v) => v.id !== def.id), next];
   }
   return out;
 }
@@ -111,7 +124,7 @@ export function extractEanFromParams(values: ParamValue[], defs?: AllegroParamet
   return raw ? normalizeGtin(raw) : '';
 }
 
-// ---------- Stałe reguły parametrów: Stan = Nowy, Marka = bez marki ----------
+// ---------- Stałe reguły parametrów: Stan = Nowy, Marka = bez marki, Stan opakowania = oryginalne ----------
 
 export const isConditionParam = (def: AllegroParameter): boolean =>
   def.id === '11323' || /^stan$/i.test(def.name.trim());
@@ -119,8 +132,17 @@ export const isConditionParam = (def: AllegroParameter): boolean =>
 export const isBrandParam = (def: AllegroParameter): boolean =>
   def.id === '248811' || /^marka$/i.test(def.name.trim());
 
-/** Zwraca wymuszoną wartość dla Stan („Nowy”) lub Marka („bez marki”), albo null jeśli parametr nie podlega regule. */
+export const isPackagingParam = (def: AllegroParameter): boolean =>
+  def.id === '229205' || /^stan opakowania$/i.test(def.name.trim());
+
+/** Zwraca wymuszoną wartość dla Stan („Nowy”), Marka („bez marki”) lub Stan opakowania („oryginalne”, także gdy opcjonalny), albo null. */
 export function fixedParamValue(def: AllegroParameter): ParamValue | null {
+  if (isPackagingParam(def)) {
+    const original = def.dictionary?.find((d) => normText(d.value) === 'oryginalne');
+    const checked = original ? checkParam(def, { valueId: original.id }) : null;
+    return checked?.ok ? { ...checked.value, origin: 'template' } : null;
+  }
+
   if (isConditionParam(def)) {
     if (def.type === 'dictionary') {
       const nowy = def.dictionary?.find((d) => normText(d.value) === 'nowy');
@@ -164,7 +186,7 @@ export function fixedParamValue(def: AllegroParameter): ParamValue | null {
 }
 
 /**
- * Wymusza na liście parametrów: Stan -> Nowy oraz Marka -> bez marki (zawsze, niezależnie od danych źródłowych).
+ * Wymusza na liście parametrów: Stan -> Nowy, Marka -> bez marki, Stan opakowania -> oryginalne (zawsze, niezależnie od danych źródłowych).
  */
 export function enforceFixedParameters(defs: AllegroParameter[], values: ParamValue[]): ParamValue[] {
   const fixedById = new Map<string, ParamValue>();

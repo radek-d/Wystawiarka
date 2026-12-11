@@ -4,6 +4,7 @@ import { supabaseServer } from '@/lib/supabase';
 import { Pill } from '@/components/common';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { LocalHelperCard } from './LocalHelperCard';
+import { InstallLinks } from '@/components/InstallLinks';
 
 export const metadata: Metadata = { title: 'Generowanie ofert' };
 
@@ -72,6 +73,7 @@ export default async function AiSettingsPage({ searchParams }: { searchParams: P
         <p className="text-xs text-muted-foreground">Po kliknięciu otworzy się oficjalny ekran logowania OpenAI. Treść wygenerowana przez ChatGPT trafia do edytowalnych pól szkicu — sprawdź ją przed publikacją.</p>
       </section>
       {!ready && <LocalHelperCard />}
+      <InstallLinks />
     </div>
   );
 }

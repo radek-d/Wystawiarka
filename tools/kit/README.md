@@ -12,6 +12,33 @@ Paczka do pracy z [Wystawiarką](https://wystawiarka.vercel.app) na komputerze z
 - Konta ChatGPT w planie **Go, Plus, Pro albo Business**. Plan darmowy nie pozwala generować ofert z limitu.
 - Konta w Wystawiarce, które założy Ci szefostwo.
 
+## Instalacja jednym poleceniem (zalecana)
+
+1. Kliknij prawym przyciskiem **Start** i wybierz **Terminal** (albo **Windows PowerShell**).
+2. Wklej poniższe polecenie i naciśnij Enter:
+
+   ```powershell
+   irm https://raw.githubusercontent.com/__REPO__/main/install.ps1 | iex
+   ```
+
+Instalator sam:
+- pobiera paczkę do folderu `Wystawiarka-pomocnik` w Twoim folderze użytkownika;
+- instaluje Node.js, jeśli go brakuje (gdy Windows zapyta o zgodę, kliknij **Tak**);
+- tworzy skrót **Pomocnik ChatGPT - Wystawiarka** na pulpicie i w autostarcie, więc pomocnik uruchamia się razem z Windows;
+- uruchamia pomocnika, otwiera folder wtyczki i ustawienia Wystawiarki.
+
+Ręcznie zostają dwie rzeczy, bo przeglądarka nie pozwala zainstalować wtyczki automatycznie:
+1. Wtyczka: kroki z punktu 2 poniżej. Folder `extension` otworzy się sam.
+2. Konto ChatGPT: kroki z punktu 4 poniżej.
+
+Aktualizacja to ponowne wklejenie tego samego polecenia.
+
+## Sama wtyczka (bez pomocnika ChatGPT)
+
+Pobierz [wystawiarka-wtyczka.zip](https://github.com/__REPO__/releases/latest/download/wystawiarka-wtyczka.zip), rozpakuj do stałego folderu i załaduj go jak w kroku 2 poniżej (folder z plikiem `manifest.json`).
+
+Poniżej jest instalacja ręczna, na wypadek gdyby polecenie nie zadziałało.
+
 ## 1. Pobierz paczkę z GitHuba
 
 1. Otwórz stronę tego repozytorium na GitHubie.

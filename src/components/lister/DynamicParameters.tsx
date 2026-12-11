@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Missing, Pill } from '@/components/common';
 import type { AllegroParameter } from '@/lib/allegroClient';
-import { checkParam, enforceFixedParameters, extractEanFromParams, findEanParam, isValidGtin, mirrorEanToModelFields, missingRequired, normalizeGtin, type ParamValue } from '@/lib/allegroParams';
+import { checkParam, enforceFixedParameters, extractEanFromParams, findEanParam, isRequired, isValidGtin, mirrorEanToModelFields, missingRequired, normalizeGtin, type ParamValue } from '@/lib/allegroParams';
 import { api, ApiError } from '@/lib/clientApi';
 import { helperGenerate, useHelperStatus } from '@/components/chatgptHelper';
 import { factsToText, type ProductFacts } from '@/lib/offerContent';
@@ -63,8 +63,8 @@ export function DynamicParameters({ aiEnabled, accountId, draftId, categoryId, f
   });
 
   const missing = defs ? missingRequired(defs, value) : [];
-  const required = defs?.filter((d) => d.required) ?? [];
-  const optional = defs?.filter((d) => !d.required) ?? [];
+  const required = defs?.filter(isRequired) ?? [];
+  const optional = defs?.filter((d) => !isRequired(d)) ?? [];
 
   async function suggest(auto = false) {
     if (!defs) return;
@@ -128,7 +128,7 @@ export function DynamicParameters({ aiEnabled, accountId, draftId, categoryId, f
     return (
       <div key={d.id}>
         <Label htmlFor={id} className="flex items-center gap-1.5">
-          {d.name}{d.unit && <span className="text-muted-foreground">({d.unit})</span>}{d.required && <span className="text-bad" aria-label="wymagane">*</span>}
+          {d.name}{d.unit && <span className="text-muted-foreground">({d.unit})</span>}{isRequired(d) && <span className="text-bad" aria-label="wymagane">*</span>}
           {v?.origin === 'ai' && <Pill tone="info" className="ml-1">AI</Pill>}
         </Label>
         {d.type === 'dictionary' ? (
@@ -142,6 +142,7 @@ export function DynamicParameters({ aiEnabled, accountId, draftId, categoryId, f
           <Input id={id} disabled={!editable} defaultValue={v?.values?.[0] ?? ''} key={v?.values?.[0] ?? ''} aria-invalid={!!err}
             inputMode={d.type === 'string' ? undefined : 'decimal'} onBlur={(e) => validate({ value: e.target.value })} className="mt-1" />
         )}
+        {d.type === 'dictionary' && v?.values?.[0] && <p className="mt-1 text-xs text-muted-foreground">Własna wartość: {v.values[0]}</p>}
         {err && <p className="mt-1 text-xs text-bad">{err}</p>}
         {v?.origin === 'ai' && v.source && <p className="mt-0.5 text-xs text-muted-foreground">Źródło: „{v.source}”</p>}
       </div>

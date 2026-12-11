@@ -164,6 +164,8 @@ describe('extension/gallery.js', () => {
       '#productOverview_feature_div tr': [row1, row2],
       '#landingImage': [hero],
       'input#ASIN': [makeEl({ tag: 'input', id: 'ASIN', value: 'B0ABCDEFGH' })],
+      '[data-csa-c-delivery-time]': [makeEl({ tag: 'span', attrs: { 'data-csa-c-delivery-time': 'piątek, 13 grudnia' } })],
+      script: [makeEl({ tag: 'script', textContent: 'var data = { "dimensionValuesDisplayData" : {"B0ABCDEFGH":["Niebieski"],"B0ZZZZZZZ1":["Czarny"],"B0ZZZZZZZ2":["Czerwony","XL"]}, "other": 1 };' })],
     });
 
     const result = readAmazonProduct(doc, 'https://www.amazon.pl/Wiertarka/dp/B0ABCDEFGH/ref=sr_1_1');
@@ -181,6 +183,8 @@ describe('extension/gallery.js', () => {
     expect(result.photos).toEqual(['https://m.media-amazon.com/images/I/81test123.jpg']);
     expect(result.description).toContain('Moc 600 W');
     expect(result.description).toContain('Kolor: Niebieski');
+    expect(result.deliveryText).toBe('piątek, 13 grudnia');
+    expect(result.variants).toEqual([{ asin: 'B0ZZZZZZZ1', label: 'Czarny' }, { asin: 'B0ZZZZZZZ2', label: 'Czerwony / XL' }]);
 
     const parsed = ExtensionAmazonPayloadSchema.safeParse(result);
     expect(parsed.success).toBe(true);

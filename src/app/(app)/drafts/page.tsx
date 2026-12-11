@@ -57,12 +57,14 @@ export default async function DraftsPage() {
       : 'disconnected';
 
   const ids = (drafts ?? []).map((d) => d.id);
-  const [{ data: reviews }, { data: images }] = ids.length
+  const [{ data: reviews }, { data: images }, { data: deliveries }] = ids.length
     ? await Promise.all([
         sb.from('image_reviews').select('draft_id, image_set_version').in('draft_id', ids),
         sb.from('draft_images').select('draft_id').in('draft_id', ids),
+        sb.from('draft_delivery').select('draft_id, delivery_date, handling_time, read_at, error').in('draft_id', ids),
       ])
-    : [{ data: [] }, { data: [] }];
+    : [{ data: [] }, { data: [] }, { data: [] }];
+  const deliveryByDraft = new Map((deliveries ?? []).map((x) => [x.draft_id, x]));
 
   const imageCountByDraft = new Map<string, number>();
   for (const img of images ?? []) {
@@ -117,6 +119,7 @@ export default async function DraftsPage() {
       ean: extractEanFromParams(params),
       amazonGallery: extractGallery(d.source_data),
       autoQueue: parseAutoQueue(d.source_data),
+      delivery: deliveryByDraft.get(d.id) ?? null,
       // To samo co polityka drafts_delete w bazie; tu tylko do pokazania przycisku.
       canDelete: (!!session.fullAccess || d.created_by === session.userId) && !d.allegro_offer_id && !['APPROVED', 'CREATING', 'UNCERTAIN'].includes(d.status),
     };

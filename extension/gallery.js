@@ -229,6 +229,45 @@ function readAmazonProduct(document = window.document, address = window.location
 
   if (!descriptionSet.size && !photoUrls.length && !bullets.length && !specs.length) return null;
 
+  // Termin dostawy głównej oferty (atrybut z datą, a gdy go nie ma, tekst bloku dostawy).
+  const deliveryText = clean(
+    document.querySelector('#mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE [data-csa-c-delivery-time], [data-csa-c-delivery-time]')?.getAttribute('data-csa-c-delivery-time') ||
+    document.querySelector('#mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE, #deliveryBlockMessage, #ddmDeliveryMessage')?.textContent
+  ).slice(0, 300) || null;
+
+  // Warianty (kolor, rozmiar…): ASIN-y z danych twistera, a gdy ich nie ma, z przycisków wariantów.
+  const ownAsin = (gallery.asin === 'oferta' ? item.asin : gallery.asin).toUpperCase();
+  const variants = new Map();
+  for (const script of document.querySelectorAll('script')) {
+    const text = script.textContent || '';
+    const at = text.indexOf('"dimensionValuesDisplayData"');
+    if (at < 0) continue;
+    const start = text.indexOf('{', at);
+    let depth = 0;
+    for (let i = start; i >= 0 && i < text.length; i++) {
+      if (text[i] === '{') depth++;
+      else if (text[i] === '}' && --depth === 0) {
+        try {
+          for (const [asin, values] of Object.entries(JSON.parse(text.slice(start, i + 1)))) {
+            variants.set(asin.toUpperCase(), (Array.isArray(values) ? values.join(' / ') : String(values)).slice(0, 200));
+          }
+        } catch {}
+        break;
+      }
+    }
+    if (variants.size) break;
+  }
+  if (!variants.size) {
+    for (const el of document.querySelectorAll('#twister [data-defaultasin], #twister [data-asin], #twister-plus-inline-twister [data-asin], [id^="inline-twister-row"] [data-asin]')) {
+      const asin = (el.getAttribute('data-defaultasin') || el.getAttribute('data-asin') || '').toUpperCase();
+      if (asin) variants.set(asin, clean(el.getAttribute('title') || el.textContent).replace(/^(?:Kliknij, aby wybrać|Click to select)\s*/i, '').slice(0, 200));
+    }
+  }
+  const variantList = [...variants]
+    .filter(([asin]) => /^[A-Z0-9]{10}$/.test(asin) && asin !== ownAsin)
+    .slice(0, 30)
+    .map(([asin, label]) => ({ asin, label }));
+
   return {
     title: title.slice(0, 500),
     brand,
@@ -239,6 +278,8 @@ function readAmazonProduct(document = window.document, address = window.location
     url: item.url,
     asin: gallery.asin === 'oferta' ? item.asin : gallery.asin,
     photos: photoUrls.slice(0, 40),
+    deliveryText,
+    variants: variantList,
   };
 }
 

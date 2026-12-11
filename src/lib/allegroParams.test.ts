@@ -143,6 +143,13 @@ describe('autoMatchParameters & enforceFixedParameters', () => {
     expect(strRes).toEqual([{ id: '248812', values: ['bez marki'], origin: 'template' }]);
   });
 
+  it('enforceFixedParameters ustawia opcjonalny Stan opakowania na „oryginalne”, także zamiast innej wartości', () => {
+    const pack: AllegroParameter = { id: '229205', name: 'Stan opakowania', type: 'dictionary', required: false, unit: null,
+      dictionary: [{ id: '229205_1', value: 'oryginalne' }, { id: '229205_2', value: 'otwarte' }] };
+    expect(enforceFixedParameters([pack], [])).toEqual([{ id: '229205', valuesIds: ['229205_1'], origin: 'template' }]);
+    expect(enforceFixedParameters([pack], [{ id: '229205', valuesIds: ['229205_2'], origin: 'ai' }])).toEqual([{ id: '229205', valuesIds: ['229205_1'], origin: 'template' }]);
+  });
+
   it('enforceFixedParameters nadpisuje nawet istniejące wartości Stan i Marka na Nowy / bez marki', () => {
     const enforced = enforceFixedParameters(
       [stan, markaDict, color],

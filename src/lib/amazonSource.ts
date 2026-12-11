@@ -34,6 +34,10 @@ export type AmazonProduct = {
   currency: string | null;
   images: string[];
   readAt: string;
+  /** Tekst terminu dostawy z karty (tylko z wtyczki). */
+  deliveryText?: string | null;
+  /** Inne warianty tej samej karty (kolor, rozmiar…), tylko z wtyczki. */
+  variants?: { asin: string; label: string }[];
 };
 
 const decode = (s: string) =>
@@ -72,6 +76,8 @@ export const ExtensionAmazonPayloadSchema = z.object({
   photos: z.array(z.string().max(1000)).max(60).optional(),
   url: z.string().max(2000).optional(),
   asin: z.string().max(20).optional(),
+  deliveryText: z.string().max(300).nullable().optional(),
+  variants: z.array(z.object({ asin: z.string().regex(/^[A-Z0-9]{10}$/), label: z.string().max(200) })).max(30).optional(),
 });
 
 export function normalizeExtensionProduct(
@@ -100,6 +106,8 @@ export function normalizeExtensionProduct(
     currency: priced?.currency ?? null,
     images,
     readAt,
+    deliveryText: raw.deliveryText ? decode(raw.deliveryText) : null,
+    variants: raw.variants ?? [],
   };
 }
 

@@ -1,0 +1,49 @@
+// Termin dostawy z karty amazon.pl („piątek, 13 grudnia”, „13 – 16 grudnia”, „jutro”). Sprzedajemy tylko z amazon.pl.
+
+const MONTHS: Record<string, number> = {
+  stycznia: 1, lutego: 2, marca: 3, kwietnia: 4, maja: 5, czerwca: 6,
+  lipca: 7, sierpnia: 8, września: 9, października: 10, listopada: 11, grudnia: 12,
+};
+
+const TODAY = /(?<!\p{L})(dziś|dzisiaj)(?!\p{L})/iu;
+const TOMORROW = /(?<!\p{L})jutro(?!\p{L})/iu;
+
+/** Data w Europe/Warsaw jako RRRR-MM-DD. */
+export const warsawDate = (iso: string) => new Date(iso).toLocaleDateString('sv-SE', { timeZone: 'Europe/Warsaw' });
+
+/**
+ * Najwcześniejsza data dostawy z tekstu amazon.pl jako RRRR-MM-DD albo null, gdy tekstu nie da się odczytać.
+ * Przy zakresie („13 – 16 grudnia”) bierze początek. Rok z chwili odczytu, a styczeń odczytany w grudniu to kolejny rok.
+ */
+export function parseDeliveryDate(text: string | null | undefined, readAt: string): string | null {
+  if (!text) return null;
+  const s = text.toLowerCase().normalize('NFC');
+  const [ry, rm, rd] = warsawDate(readAt).split('-').map(Number);
+  for (const m of s.matchAll(/(\d{1,2})\s*(?:[-–—]\s*\d{1,2}\s*)?(\p{L}+)/gu)) {
+    const month = MONTHS[m[2]];
+    const day = Number(m[1]);
+    if (!month || day < 1 || day > 31) continue;
+    const year = month < rm - 1 ? ry + 1 : ry;
+    return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+  const offset = TOMORROW.test(s) ? 1 : TODAY.test(s) ? 0 : null;
+  if (offset === null) return null;
+  return new Date(Date.UTC(ry, rm - 1, rd + offset)).toISOString().slice(0, 10);
+}
+
+/** Różnica w dniach między dwiema datami RRRR-MM-DD. */
+export const daysBetween = (a: string, b: string) => Math.round(Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000);
+
+// Wartości czasu wysyłki, które przyjmuje Allegro (jak w ustawieniach konta).
+const ALLEGRO_HANDLING_HOURS = [24, 48, 72, 96, 120, 168, 240, 336, 504];
+
+/**
+ * Czas wysyłki Allegro z terminu dostawy Amazona (decyzja Tomka 11.12.2026): dostawa za 1–2 dni → 1 dzień,
+ * za 3 dni → 2 dni, za 4 i więcej → tyle samo dni (najbliższa wartość Allegro w górę, najwyżej 21 dni).
+ */
+export function handlingTimeFor(deliveryDate: string, readAt: string): string {
+  const days = daysBetween(warsawDate(readAt), deliveryDate);
+  const wanted = days <= 2 ? 1 : days === 3 ? 2 : days;
+  const hours = ALLEGRO_HANDLING_HOURS.find((h) => h >= wanted * 24) ?? ALLEGRO_HANDLING_HOURS.at(-1)!;
+  return `PT${hours}H`;
+}

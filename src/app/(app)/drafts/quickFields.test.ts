@@ -45,12 +45,12 @@ describe('parseBatchAmazonUrls', () => {
     const res = parseBatchAmazonUrls(raw);
     expect(res.valid).toEqual([
       { url: 'https://www.amazon.pl/dp/B08N5WRWNW', asin: 'B08N5WRWNW', marketplace: 'amazon.pl' },
-      { url: 'https://www.amazon.de/dp/B08N5WRWNW', asin: 'B08N5WRWNW', marketplace: 'amazon.de' },
       { url: 'https://www.amazon.pl/dp/B09G9FPHY6', asin: 'B09G9FPHY6', marketplace: 'amazon.pl' },
     ]);
     expect(res.invalid).toEqual([
       'https://allegro.pl/oferta/cos-innego-123456',
       'niepoprawny-tekst',
+      'https://www.amazon.de/dp/B08N5WRWNW?ref=xyz',
     ]);
   });
 });
@@ -70,6 +70,15 @@ describe('EAN jako Model i Kod producenta', () => {
     const second = applyEanToParameters(typed, [eanByIdDef, model, code], '96385074');
     expect(second.ok && second.parameters.find((p) => p.id === 'm')?.values).toEqual(['96385074']);
     expect(second.ok && second.parameters.find((p) => p.id === 'k')?.values).toEqual(['ABC-1']);
+  });
+
+  it('słownikowy Model z własną wartością dostaje opcję „inna” i EAN; wybranej wartości słownika nie rusza', () => {
+    const dictModel: AllegroParameter = { id: 'dm', name: 'Model', type: 'dictionary', required: false, requiredForProduct: true, unit: null,
+      options: { customValuesEnabled: true, ambiguousValueId: 'dm_other' }, dictionary: [{ id: 'dm_1', value: 'AirPods 4' }, { id: 'dm_other', value: 'inny' }] };
+    const res = applyEanToParameters([], [eanByIdDef, dictModel], '5901234123457');
+    expect(res.ok && res.parameters.find((p) => p.id === 'dm')).toEqual({ id: 'dm', valuesIds: ['dm_other'], values: ['5901234123457'], origin: 'user' });
+    const picked = applyEanToParameters([{ id: 'dm', valuesIds: ['dm_1'], origin: 'ai' }], [eanByIdDef, dictModel], '5901234123457');
+    expect(picked.ok && picked.parameters.find((p) => p.id === 'dm')?.valuesIds).toEqual(['dm_1']);
   });
 
   it('pomija pola opcjonalne', () => {

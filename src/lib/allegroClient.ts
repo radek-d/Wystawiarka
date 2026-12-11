@@ -313,3 +313,12 @@ export async function commissionPreview(accountId: string, categoryId: string, p
   if (!list.length) throw new AllegroError(422, 'Allegro nie zwróciło prowizji dla tej kategorii', 'NO_COMMISSION');
   return Math.round(list.reduce((s, c) => s + Number(c.fee.amount), 0) * 100) / 100;
 }
+
+/** Produkty z katalogu Allegro o danym kodzie EAN/GTIN (tylko odczyt). Znaleziony = nowego produktu z tym kodem Allegro nie przyjmie. */
+export async function productsByGtin(accountId: string, gtin: string) {
+  const { data } = await allegro<{ products?: { id: string; name: string; category?: { id: string; path?: { name: string }[] } }[] }>(
+    accountId, '/sale/products', { query: { mode: 'GTIN', phrase: gtin, language: 'pl-PL' } });
+  return (data.products ?? []).map((p) => ({
+    id: p.id, name: p.name, category: p.category?.path?.slice(1).map((x) => x.name).join(' > ') || p.category?.id || '',
+  }));
+}

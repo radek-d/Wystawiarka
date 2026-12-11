@@ -6,6 +6,7 @@ import { enforceFixedParameters, toAllegroParameters, type ParamValue } from '@/
 import { buildAllegroDescription, validateOfferContent, type OfferContent } from '@/lib/offerContent';
 import { calculate, DEFAULT_THRESHOLDS, formatPct, meetsThreshold, MIN_PROFIT_NET, requiredMargin, type MarginThreshold } from '@/lib/pricingCalculator';
 import type { CalculationSnapshot } from '@/lib/pricingServer';
+import { freshHandlingTime } from '@/lib/deliverySync';
 import { HttpError, supabaseAdmin } from '@/lib/supabase';
 
 type Admin = ReturnType<typeof supabaseAdmin>;
@@ -20,10 +21,14 @@ const OP_COLUMNS = 'id, status, allegro_offer_id, attempts, response, updated_at
 /** Operacja „sent” młodsza niż to okno może jeszcze trwać w innym wywołaniu (wysyłka zdjęć + POST). */
 const IN_FLIGHT_MS = 5 * 60_000;
 
-const REQUIRED_DEFAULTS = ['shipping_rates', 'handling_time', 'return_policy', 'implied_warranty', 'responsible_person', 'responsible_producer'] as const;
+// Komplet ustawień konta trafia do każdej oferty (decyzja Tomka 11.12.2026): brak którejkolwiek wartości blokuje publikację.
+const REQUIRED_DEFAULTS = ['shipping_rates', 'handling_time', 'return_policy', 'implied_warranty', 'warranty', 'responsible_person', 'responsible_producer',
+  'invoice', 'tax_subject', 'tax_rate_cz', 'wholesale_price_list', 'additional_services', 'stock'] as const;
 const DEFAULT_LABEL: Record<string, string> = {
   shipping_rates: 'cennik dostawy', handling_time: 'czas wysyłki', return_policy: 'warunki zwrotu', implied_warranty: 'rękojmia',
-  responsible_person: 'osoba odpowiedzialna', responsible_producer: 'producent odpowiedzialny',
+  responsible_person: 'osoba odpowiedzialna', responsible_producer: 'producent odpowiedzialny', warranty: 'gwarancja',
+  invoice: 'opcje faktury', tax_subject: 'przedmiot oferty (VAT)', tax_rate_cz: 'stawka VAT Czechy',
+  wholesale_price_list: 'cennik hurtowy', additional_services: 'usługi dodatkowe', stock: 'liczba sztuk',
 };
 
 async function failDraft(admin: Admin, draftId: string, op: Operation | null, status: 'ERROR' | 'UNCERTAIN', message: string, details?: unknown) {
@@ -192,7 +197,8 @@ async function buildRequest(admin: Admin, d: Draft) {
     } } : {}),
     ...(def.wholesale_price_list ? { discounts: { wholesalePriceList: { id: def.wholesale_price_list } } } : {}),
     ...(def.additional_services ? { additionalServices: { id: def.additional_services } } : {}),
-    delivery: { shippingRates: { id: def.shipping_rates }, handlingTime: def.handling_time },
+    // Czas wysyłki z terminu dostawy amazon.pl (gdy świeży), inaczej z ustawień konta.
+    delivery: { shippingRates: { id: def.shipping_rates }, handlingTime: (await freshHandlingTime(d.id)) ?? def.handling_time },
     afterSalesServices: {
       returnPolicy: { id: def.return_policy }, impliedWarranty: { id: def.implied_warranty },
       ...(def.warranty ? { warranty: { id: def.warranty } } : {}),

@@ -35,7 +35,11 @@ export type QueueRow = {
   amazonGallery: string[];
   autoQueue: AutoQueueMeta | null;
   canDelete: boolean;
+  delivery: { delivery_date: string | null; handling_time: string | null; read_at: string | null; error: string | null } | null;
 };
+
+const HANDLING_LABEL = (h: string) => { const days = Number(h.match(/^PT(\d+)H$/)?.[1] ?? 0) / 24; return days === 1 ? '1 dzień' : `${days} dni`; };
+const dateLabel = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', timeZone: 'Europe/Warsaw' });
 
 const TABS = [
   { key: 'decide', label: 'Do decyzji', statuses: ['PENDING_APPROVAL'] },
@@ -129,6 +133,12 @@ export function DraftsQueue({
                         <Link href={`/lister?draft=${r.id}`} className="font-medium hover:underline">{r.title || 'Szkic bez tytułu'}</Link>
                         <DraftStatus status={r.status} />
                         {r.offerId && <Pill tone="ok">Oferta {r.offerId}</Pill>}
+                        {r.delivery?.delivery_date && r.delivery.handling_time && (
+                          <span title={r.delivery.read_at ? `Odczyt amazon.pl: ${new Date(r.delivery.read_at).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}` : undefined}><Pill tone="neutral">
+                            Amazon: {dateLabel(r.delivery.delivery_date)} → wysyłka {HANDLING_LABEL(r.delivery.handling_time)}
+                          </Pill></span>
+                        )}
+                        {r.delivery && !r.delivery.delivery_date && r.delivery.error && <span title={r.delivery.error}><Pill tone="warn">Brak terminu dostawy na amazon.pl</Pill></span>}
                         {aq && aq.state !== 'ready' && (
                           <Pill tone={aq.state === 'error' ? 'bad' : 'warn'}>
                             {aq.state === 'running' && <Loader2 className="mr-1 size-3 animate-spin" />}

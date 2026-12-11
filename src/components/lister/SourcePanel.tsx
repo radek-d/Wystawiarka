@@ -9,6 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { DraftStatus, Missing, Pill } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
 import { formatPLN } from '@/lib/pricingCalculator';
+import { isExtensionReady, pingExtension, importViaExtension } from '@/lib/extensionBridge';
 
 export type SourceState = {
   url: string;
@@ -46,7 +47,16 @@ export function SourcePanel({ value, onChange, editable, draftId }: { value: Sou
     setBusy(true);
     setError(null);
     try {
-      const r = await api<ImportResponse>('/api/amazon/import', { json: { url: value.url } });
+      let r = await api<ImportResponse>('/api/amazon/import', { json: { url: value.url } });
+      // Amazon blokuje odczyt z serwera — wtedy czytamy kartę przez wtyczkę w przeglądarce użytkownika (jak w kolejce szkiców).
+      if (!r.product && (isExtensionReady() || (await pingExtension(1500)))) {
+        try {
+          const extensionProduct = await importViaExtension(value.url);
+          r = await api<ImportResponse>('/api/amazon/import', { json: { url: value.url, extensionProduct } });
+        } catch (e) {
+          r = { ...r, importError: { code: 'EXTENSION', message: e instanceof Error ? e.message : 'Wtyczka nie odczytała karty' } };
+        }
+      }
       setRelated(r.related);
       if (r.product) {
         const p = r.product;

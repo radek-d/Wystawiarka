@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Galeria Amazon",
-  "version": "2.9.0",
-  "description": "Panel z podglądem i pobieraniem zdjęć z oferty Amazon oraz mostek importu dla Wystawiarki.",
+  "name": "Galeria Amazon (Wystawiarka — Chrome / Opera GX)",
+  "version": "2.9.1",
+  "description": "Panel z podglądem i pobieraniem zdjęć z oferty Amazon oraz mostek importu dla Wystawiarki (Chrome i Opera GX).",
   "permissions": [
     "downloads",
     "storage"
@@ -65,7 +65,13 @@
     "https://*.ssl-images-amazon.com/*",
     "https://*.images-amazon.com/*",
     "https://*.amazon.com/*",
-    "https://*.amazon.pl/*"
+    "https://*.amazon.pl/*",
+    "https://*.amazon.de/*",
+    "https://*.amazon.co.uk/*",
+    "https://*.amazon.fr/*",
+    "https://*.amazon.it/*",
+    "https://*.amazon.es/*",
+    "https://*.amazon.nl/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"

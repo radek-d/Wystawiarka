@@ -28,7 +28,7 @@ async function importProduct(raw) {
   if (!url) throw Error('Wklej prawidłowy link HTTPS do produktu Amazon (/dp/ASIN).')
   const tab = await chrome.tabs.create({ url, active: false })
   try {
-    for (let attempt = 0; attempt < 25; attempt++) {
+    for (let attempt = 0; attempt < 35; attempt++) {
       if (attempt) await new Promise(resolve => setTimeout(resolve, 650))
       const product = await chrome.tabs.sendMessage(tab.id, { type: 'wystawiarka-read-product' }, { frameId: 0 }).catch(() => null)
       if (product?.title && (product.description || product.photos?.length || product.bullets?.length || product.specs?.length)) {

@@ -14,7 +14,7 @@ if (document.querySelector('meta[name="wystawiarka-panel"], meta[name="mikiselle
       try {
         result = await chrome.runtime.sendMessage({ type: 'wystawiarka-import-product', url })
       } catch {
-        result = { error: 'Wtyczka Galeria Amazon jest niedostępna. Przeładuj ją w Chrome i odśwież panel.' }
+        result = { error: 'Wtyczka Galeria Amazon jest niedostępna. Przeładuj ją w przeglądarce (Chrome / Opera GX) i odśwież panel.' }
       }
       window.postMessage({ type: 'wystawiarka-amazon-result', id, result }, location.origin)
       return
@@ -27,7 +27,7 @@ if (document.querySelector('meta[name="wystawiarka-panel"], meta[name="mikiselle
       try {
         result = await chrome.runtime.sendMessage({ type: 'mikiseller-import-product', url })
       } catch {
-        result = { error: 'Wtyczka Galeria Amazon jest niedostępna. Przeładuj ją w Chrome i odśwież panel.' }
+        result = { error: 'Wtyczka Galeria Amazon jest niedostępna. Przeładuj ją w przeglądarce (Chrome / Opera GX) i odśwież panel.' }
       }
       window.postMessage({ type: 'mikiseller-amazon-response', id, result }, location.origin)
     }

@@ -23,12 +23,12 @@ function removalAction(status: string | null): 'delete' | 'end' | 'archive' {
 
 export async function removeOffer(id: string, expectedStatus: string | null, legacyConsent = false): Promise<RemoveResult> {
   try {
+    // Usuwanie i kończenie ofert: najpierw weryfikacja sesji i roli, dopiero potem odczyt z bazy.
+    const s = await requireSession({ fullAccess: true });
     const offerRowId = z.uuid().parse(id);
     const admin = supabaseAdmin();
     const { data: row } = await admin.from('offers').select('id, allegro_account_id, allegro_offer_id, status, title, draft_id').eq('id', offerRowId).maybeSingle();
-    if (!row) return { ok: false, error: 'Nie znaleziono oferty' };
-    // Usuwanie i kończenie ofert: tylko szefostwo i administrator z dostępem do konta oferty.
-    const s = await requireSession({ accountId: row.allegro_account_id, fullAccess: true });
+    if (!row || !s.accountIds.includes(row.allegro_account_id)) return { ok: false, error: 'Nie znaleziono oferty' };
     // Stara oferta spoza Wystawiarki: żadnej zmiany w Allegro bez osobnej, wyraźnej zgody użytkownika.
     if (!row.draft_id && !legacyConsent) return { ok: false, error: 'To stara oferta spoza Wystawiarki — zaznacz zgodę na jej zmianę w Allegro.' };
 
@@ -140,16 +140,16 @@ type AllegroOffer = { name?: string; sellingMode?: { price?: { amount?: string }
 const readValues = (o: AllegroOffer): OfferValues => ({ title: o.name ?? '', price: Number(o.sellingMode?.price?.amount ?? 0), stock: o.stock?.available ?? 0 });
 const sameValues = (a: OfferValues, b: OfferValues) => a.title === b.title && Math.abs(a.price - b.price) < 0.005 && a.stock === b.stock;
 
-async function editableRow(id: string) {
+async function editableRow(id: string, allowedAccountIds: string[]) {
   const { data: row } = await supabaseAdmin().from('offers').select('id, allegro_account_id, allegro_offer_id, draft_id, amazon_url').eq('id', z.uuid().parse(id)).maybeSingle();
-  if (!row) throw new HttpError(404, 'Nie znaleziono oferty');
+  if (!row || !allowedAccountIds.includes(row.allegro_account_id)) throw new HttpError(404, 'Nie znaleziono oferty');
   return row;
 }
 
 export async function loadOfferForEdit(id: string): Promise<EditLoad> {
   try {
-    const row = await editableRow(id);
-    const s = await requireSession({ accountId: row.allegro_account_id });
+    const s = await requireSession();
+    const row = await editableRow(id, s.accountIds);
     if (!row.draft_id) return { ok: true, legacy: true, amazonUrl: row.amazon_url };
     const { data } = await allegro<AllegroOffer>(row.allegro_account_id, `/sale/product-offers/${row.allegro_offer_id}`);
     return { ok: true, legacy: false, amazonUrl: row.amazon_url, values: readValues(data), fullAccess: s.fullAccess };
@@ -167,9 +167,9 @@ const EditInput = z.object({
 
 export async function editOffer(id: string, raw: z.input<typeof EditInput>): Promise<EditResult> {
   try {
+    const s = await requireSession();
     const input = EditInput.parse(raw);
-    const row = await editableRow(id);
-    const s = await requireSession({ accountId: row.allegro_account_id });
+    const row = await editableRow(id, s.accountIds);
     const admin = supabaseAdmin();
     const done: string[] = [];
 
@@ -213,11 +213,19 @@ export async function editOffer(id: string, raw: z.input<typeof EditInput>): Pro
             priceGross: v.price, purchaseGross, commissionGross, profitNet: r.profitNet, marginPct: r.marginPct,
             requiredMarginPct: requiredMargin(v.price, thresholds), minProfitNet: MIN_PROFIT_NET, meetsThreshold: meetsThreshold(v.price, r, thresholds),
           };
-          if (!margin.meetsThreshold && !input.acceptBelowThreshold) {
-            return {
-              ok: false, margin, belowThreshold: true,
-              error: `Cena ${v.price.toFixed(2)} zł daje marżę ${formatPct(r.marginPct)} i zarobek ${r.profitNet.toFixed(2)} zł — poniżej progu ${margin.requiredMarginPct}% lub minimum ${MIN_PROFIT_NET} zł. Potwierdź świadomie albo zmień cenę.`,
-            };
+          if (!margin.meetsThreshold) {
+            if (!input.acceptBelowThreshold) {
+              return {
+                ok: false, margin, belowThreshold: true,
+                error: `Cena ${v.price.toFixed(2)} zł daje marżę ${formatPct(r.marginPct)} i zarobek ${r.profitNet.toFixed(2)} zł — poniżej progu ${margin.requiredMarginPct}% lub minimum ${MIN_PROFIT_NET} zł. Potwierdź świadomie albo zmień cenę.`,
+              };
+            }
+            if (!s.fullAccess) {
+              return {
+                ok: false, margin,
+                error: 'Zatwierdzenie ceny poniżej progu marży wymaga roli szefostwa lub administratora.',
+              };
+            }
           }
         }
       }

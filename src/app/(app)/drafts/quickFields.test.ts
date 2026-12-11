@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest';
+import type { AllegroParameter } from '../../../lib/allegroClient';
+import type { ParamValue } from '../../../lib/allegroParams';
+import { applyEanToParameters, parseBatchAmazonUrls } from '../../../lib/autoQueueHelpers';
+
+const colorDef: AllegroParameter = {
+  id: '1',
+  name: 'Kolor',
+  type: 'dictionary',
+  required: true,
+  unit: null,
+  dictionary: [{ id: '1_1', value: 'czarny' }],
+};
+
+const eanByIdDef: AllegroParameter = {
+  id: '225693',
+  name: 'EAN (GTIN)',
+  type: 'string',
+  required: false,
+  unit: null,
+  restrictions: { minLength: 8, maxLength: 14 },
+};
+
+const eanByNameDef: AllegroParameter = {
+  id: '999001',
+  name: 'EAN (GTIN)',
+  type: 'string',
+  required: false,
+  unit: null,
+};
+
+describe('parseBatchAmazonUrls', () => {
+  it('deduplikuje powtórzone linki Amazon z różnymi query stringami i raportuje błędne linie w invalid', () => {
+    const raw = [
+      '  https://www.amazon.pl/Produkt-Testowy/dp/B08N5WRWNW?ref=sr_1_1&qid=12345  ',
+      'https://amazon.pl/gp/product/B08N5WRWNW?th=1&psc=1',
+      '',
+      '   ',
+      'https://allegro.pl/oferta/cos-innego-123456',
+      'niepoprawny-tekst',
+      'https://www.amazon.de/dp/B08N5WRWNW?ref=xyz',
+      'https://www.amazon.pl/dp/B09G9FPHY6/ref=cm_sw_r',
+    ].join('\n');
+
+    const res = parseBatchAmazonUrls(raw);
+    expect(res.valid).toEqual([
+      { url: 'https://www.amazon.pl/dp/B08N5WRWNW', asin: 'B08N5WRWNW', marketplace: 'amazon.pl' },
+      { url: 'https://www.amazon.de/dp/B08N5WRWNW', asin: 'B08N5WRWNW', marketplace: 'amazon.de' },
+      { url: 'https://www.amazon.pl/dp/B09G9FPHY6', asin: 'B09G9FPHY6', marketplace: 'amazon.pl' },
+    ]);
+    expect(res.invalid).toEqual([
+      'https://allegro.pl/oferta/cos-innego-123456',
+      'niepoprawny-tekst',
+    ]);
+  });
+});
+
+describe('applyEanToParameters', () => {
+  const existing: ParamValue[] = [
+    { id: '1', valuesIds: ['1_1'], origin: 'template' },
+    { id: '225693', values: ['96385074'], origin: 'ai' },
+  ];
+
+  it('aktualizuje i zastępuje parametr EAN (id 225693) zachowując pozostałe parametry', () => {
+    const res = applyEanToParameters(existing, [colorDef, eanByIdDef], '590 1234-123457');
+    expect(res).toEqual({
+      ok: true,
+      ean: '5901234123457',
+      parameters: [
+        { id: '1', valuesIds: ['1_1'], origin: 'template' },
+        { id: '225693', values: ['5901234123457'], origin: 'user' },
+      ],
+    });
+  });
+
+  it('rozpoznaje parametr EAN po nazwie EAN (GTIN) dla innego ID', () => {
+    const res = applyEanToParameters(
+      [{ id: '1', valuesIds: ['1_1'], origin: 'template' }],
+      [colorDef, eanByNameDef],
+      '590 1234-123457',
+    );
+    expect(res).toEqual({
+      ok: true,
+      ean: '5901234123457',
+      parameters: [
+        { id: '1', valuesIds: ['1_1'], origin: 'template' },
+        { id: '999001', values: ['5901234123457'], origin: 'user' },
+      ],
+    });
+  });
+
+  it('usunięcie EAN (pusty ciąg) usuwa parametr EAN z listy i zachowuje resztę', () => {
+    const res = applyEanToParameters(existing, [colorDef, eanByIdDef], '   ');
+    expect(res).toEqual({
+      ok: true,
+      ean: '',
+      parameters: [{ id: '1', valuesIds: ['1_1'], origin: 'template' }],
+    });
+  });
+
+  it('odrzuca EAN z błędną cyfrą kontrolną lub niepoprawną długością', () => {
+    const badCheck = applyEanToParameters(existing, [colorDef, eanByIdDef], '5901234123458');
+    expect(badCheck.ok).toBe(false);
+    if (!badCheck.ok) expect(badCheck.error).toBeTruthy();
+
+    const badLen = applyEanToParameters(existing, [colorDef, eanByIdDef], '12345');
+    expect(badLen.ok).toBe(false);
+  });
+});

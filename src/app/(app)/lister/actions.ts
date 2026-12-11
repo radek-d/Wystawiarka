@@ -56,16 +56,33 @@ export async function saveDraft(raw: SaveDraftInput): Promise<SaveResult> {
     if (i.amazonUrl && !link) return { ok: false, error: 'Link Amazon jest nieprawidłowy (brak ASIN)' };
     if (link) {
       amazonUrl = link.url;
-      const { data: found } = await sb.from('amazon_sources').select('id')
-        .or(`url_normalized.eq."${link.url}",and(marketplace.eq."${link.marketplace}",asin.eq.${link.asin})`).limit(1).maybeSingle();
-      if (found) amazonSourceId = found.id;
-      else {
+      const findSource = async () => {
+        const { data: byAsin } = await sb.from('amazon_sources').select('id')
+          .eq('marketplace', link.marketplace).eq('asin', link.asin).limit(1).maybeSingle();
+        if (byAsin) return byAsin.id;
+        const { data: byUrl } = await sb.from('amazon_sources').select('id')
+          .eq('url_normalized', link.url).limit(1).maybeSingle();
+        return byUrl?.id ?? null;
+      };
+      const existingId = await findSource();
+      if (existingId) {
+        amazonSourceId = existingId;
+      } else {
         const { data: created, error } = await sb.from('amazon_sources').insert({
           marketplace: link.marketplace, asin: link.asin, url_normalized: link.url, created_by: session.userId,
           last_price: i.purchaseGross ?? null, currency: i.purchaseGross != null ? 'PLN' : null, price_read_at: i.purchaseReadAt ?? null,
         }).select('id').single();
-        if (error) return { ok: false, error: 'Nie udało się zapisać źródła Amazon' };
-        amazonSourceId = created.id;
+        if (error) {
+          if (error.code === '23505') {
+            const racedId = await findSource();
+            if (!racedId) return { ok: false, error: 'Nie udało się zapisać źródła Amazon' };
+            amazonSourceId = racedId;
+          } else {
+            return { ok: false, error: 'Nie udało się zapisać źródła Amazon' };
+          }
+        } else {
+          amazonSourceId = created.id;
+        }
       }
     }
 
@@ -123,21 +140,33 @@ export async function saveDraft(raw: SaveDraftInput): Promise<SaveResult> {
 
 /** Potwierdzenie ręcznego przeglądu zestawu zdjęć w wersji, którą pracownik widział (nie późniejszej). */
 export async function confirmImages(draftId: string, expectedVersion: number): Promise<{ ok: boolean; error?: string; code?: 'STALE' }> {
-  const sb = await supabaseServer();
-  const { error } = await sb.rpc('confirm_image_review', { p_draft: draftId, p_expected_version: expectedVersion });
-  if (!error) return { ok: true };
-  if (error.message.startsWith('STALE:')) return { ok: false, code: 'STALE', error: error.message.slice(6).trim() };
-  return { ok: false, error: error.message };
+  try {
+    await requireSession();
+    const id = z.uuid().parse(draftId);
+    const ver = z.number().int().nonnegative().parse(expectedVersion);
+    const sb = await supabaseServer();
+    const { error } = await sb.rpc('confirm_image_review', { p_draft: id, p_expected_version: ver });
+    if (!error) return { ok: true };
+    if (error.message.startsWith('STALE:')) return { ok: false, code: 'STALE', error: error.message.slice(6).trim() };
+    if (/dostępu|zdjęć|szkic|status|przegląd/i.test(error.message)) return { ok: false, error: error.message };
+    return { ok: false, error: 'Nie udało się potwierdzić przeglądu zdjęć' };
+  } catch (e) {
+    if (e instanceof z.ZodError) return { ok: false, error: 'Nieprawidłowe dane żądania' };
+    if (e instanceof HttpError) return { ok: false, error: e.message };
+    return { ok: false, error: 'Nieoczekiwany błąd' };
+  }
 }
 
 /** Zdjęcia szkicu z krótkotrwałymi adresami podglądu (prywatny magazyn). */
 export async function draftImages(draftId: string) {
+  await requireSession();
+  const id = z.uuid().parse(draftId);
   const sb = await supabaseServer();
   // Wersja przed zdjęciami: zmiana w międzyczasie da STALE przy potwierdzeniu, a nie potwierdzenie niewidzianych zdjęć.
-  const { data: d } = await sb.from('drafts').select('image_set_version').eq('id', draftId).maybeSingle();
+  const { data: d } = await sb.from('drafts').select('image_set_version').eq('id', id).maybeSingle();
   const [{ data: imgs }, { data: rev }] = await Promise.all([
-    sb.from('draft_images').select('id, position, storage_path, original_path, source, source_url').eq('draft_id', draftId).order('position'),
-    sb.from('image_reviews').select('image_set_version, reviewed_by, reviewed_at, profiles(full_name)').eq('draft_id', draftId).order('reviewed_at', { ascending: false }).limit(1).maybeSingle(),
+    sb.from('draft_images').select('id, position, storage_path, original_path, source, source_url').eq('draft_id', id).order('position'),
+    sb.from('image_reviews').select('image_set_version, reviewed_by, reviewed_at, profiles(full_name)').eq('draft_id', id).order('reviewed_at', { ascending: false }).limit(1).maybeSingle(),
   ]);
   const edited = (imgs ?? []).filter((i) => i.original_path && i.original_path !== i.storage_path);
   const paths = [...(imgs ?? []).map((i) => i.storage_path), ...edited.map((i) => i.original_path!)];

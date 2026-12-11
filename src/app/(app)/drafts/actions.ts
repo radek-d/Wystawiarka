@@ -3,8 +3,12 @@
 // zwrot do poprawy z powodem, sprawdzenie stanu operacji w Allegro.
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
+import { categoryParameters } from '@/lib/allegroClient';
+import { extractEanFromParams, type ParamValue } from '@/lib/allegroParams';
+import { applyEanToParameters, parseBatchAmazonUrls } from '@/lib/autoQueueHelpers';
 import { confirmPendingCreate, createOfferFromDraft } from '@/lib/offerPublisher';
-import { ConfigError, HttpError, requireSession, supabaseAdmin, supabaseServer } from '@/lib/supabase';
+import { calculationSnapshot, type CalculationSnapshot } from '@/lib/pricingServer';
+import { ConfigError, HttpError, requireSession, supabaseServer } from '@/lib/supabase';
 
 const Items = z.array(z.object({ id: z.uuid(), updatedAt: z.string(), price: z.number() })).min(1).max(50);
 
@@ -46,7 +50,7 @@ export async function returnForFix(id: string, reason: z.infer<typeof Reason>): 
   const sb = await supabaseServer();
   const { error } = await sb.rpc('return_draft_for_fix', { p_draft: z.uuid().parse(id), p_reason: Reason.parse(reason) });
   revalidatePath('/drafts');
-  return error ? { ok: false, error: error.message } : { ok: true };
+  return error ? { ok: false, error: message(new Error(error.message)) } : { ok: true };
 }
 
 /** Ponowienie lub sprawdzenie operacji w Allegro (zachowuje identyfikator i zakres zatwierdzonej operacji). */
@@ -64,6 +68,8 @@ export async function checkAllegroState(id: string): Promise<ItemResult> {
   }
 }
 
+const STORAGE_PATH_RE = /^[0-9a-f-]+\/[0-9a-f-]+\/[0-9a-f-]+\.jpg$/i;
+
 /** Usunięcie szkicu bez oferty w Allegro. Kto może, rozstrzyga RLS (autor albo szefostwo); zdjęcia znikają z magazynu. */
 export async function deleteDraft(id: string): Promise<{ ok: boolean; error?: string }> {
   await requireSession();
@@ -72,8 +78,200 @@ export async function deleteDraft(id: string): Promise<{ ok: boolean; error?: st
   const { data: imgs } = await sb.from('draft_images').select('storage_path, original_path').eq('draft_id', draftId);
   const { data: gone, error } = await sb.from('drafts').delete().eq('id', draftId).select('id');
   if (error || !gone?.length) return { ok: false, error: 'Nie możesz usunąć tego szkicu (ma już ofertę w Allegro, jest w trakcie tworzenia albo nie jest Twój).' };
-  const paths = [...new Set((imgs ?? []).flatMap((i) => [i.storage_path, i.original_path]).filter((p): p is string => !!p))];
-  if (paths.length) await supabaseAdmin().storage.from('product-images').remove(paths);
+  const validPaths = [...new Set((imgs ?? []).flatMap((i) => [i.storage_path, i.original_path]).filter((p): p is string => !!p && STORAGE_PATH_RE.test(p)))];
+  if (validPaths.length) await sb.storage.from('product-images').remove(validPaths);
   revalidatePath('/drafts');
   return { ok: true };
+}
+
+// ---------- Automatyczna kolejka szkiców i szybka weryfikacja (EAN + cena) ----------
+
+const MAX_AUTO_QUEUE_BATCH = 30;
+
+const CreateQueuedDraftsInput = z.object({
+  accountId: z.uuid(),
+  urls: z.array(z.string().max(2000)).min(1).max(100),
+});
+
+export async function createQueuedDrafts(input: {
+  accountId: string;
+  urls: string[];
+}): Promise<{ ok: true; items: { draftId: string; url: string; asin: string }[]; skipped: string[] } | { ok: false; error: string }> {
+  try {
+    const parsedInput = CreateQueuedDraftsInput.parse(input);
+    await requireSession({ accountId: parsedInput.accountId });
+
+    const { valid, invalid } = parseBatchAmazonUrls(parsedInput.urls.join('\n'));
+    const toCreate = valid.slice(0, MAX_AUTO_QUEUE_BATCH);
+    const overflow = valid.slice(MAX_AUTO_QUEUE_BATCH).map((v) => v.url);
+    const skipped = [...invalid, ...overflow];
+
+    if (!toCreate.length) {
+      return { ok: false, error: 'Brak poprawnych linków Amazon do dodania do kolejki.' };
+    }
+
+    const sb = await supabaseServer();
+    const rows = toCreate.map((item) => ({
+      allegro_account_id: parsedInput.accountId,
+      status: 'DRAFT' as const,
+      amazon_url: item.url,
+      source_data: { autoQueue: { state: 'queued', step: 'Oczekuje w kolejce' } },
+    }));
+
+    const { data: inserted, error } = await sb.from('drafts').insert(rows).select('id, amazon_url');
+    if (error || !inserted?.length) {
+      return { ok: false, error: 'Nie udało się utworzyć szkiców w kolejce.' };
+    }
+
+    const items = toCreate.map((item, idx) => ({
+      draftId: inserted[idx]?.id ?? '',
+      url: item.url,
+      asin: item.asin,
+    })).filter((it) => !!it.draftId);
+
+    revalidatePath('/drafts');
+    return { ok: true, items, skipped };
+  } catch (e) {
+    if (e instanceof z.ZodError) return { ok: false, error: 'Nieprawidłowe dane kolejki.' };
+    return { ok: false, error: message(e) };
+  }
+}
+
+const UpdateAutoQueueStageInput = z.object({
+  draftId: z.uuid(),
+  state: z.enum(['queued', 'running', 'ready', 'error']),
+  step: z.string().max(200),
+  error: z.string().max(500).nullish(),
+});
+
+export async function updateAutoQueueStage(input: {
+  draftId: string;
+  state: 'queued' | 'running' | 'ready' | 'error';
+  step: string;
+  error?: string | null;
+}): Promise<void> {
+  const parsed = UpdateAutoQueueStageInput.parse(input);
+  await requireSession();
+  const sb = await supabaseServer();
+  const { data: draft } = await sb
+    .from('drafts')
+    .select('allegro_account_id, source_data')
+    .eq('id', parsed.draftId)
+    .maybeSingle();
+  if (!draft) return;
+  await requireSession({ accountId: draft.allegro_account_id });
+
+  const prevSource = draft.source_data && typeof draft.source_data === 'object' && !Array.isArray(draft.source_data)
+    ? (draft.source_data as Record<string, unknown>)
+    : {};
+  const nextSource = {
+    ...prevSource,
+    autoQueue: {
+      state: parsed.state,
+      step: parsed.step,
+      error: parsed.error ?? null,
+      updatedAt: new Date().toISOString(),
+    },
+  };
+
+  await sb.from('drafts').update({ source_data: nextSource }).eq('id', parsed.draftId);
+}
+
+const QuickFieldsInput = z.object({
+  draftId: z.uuid(),
+  ean: z.string().max(64).nullish(),
+  priceGross: z.number().positive().max(1_000_000).nullish(),
+});
+
+const EDITABLE_STATUSES = new Set(['DRAFT', 'PENDING_APPROVAL', 'NEEDS_FIX']);
+
+export async function setDraftQuickFields(input: {
+  draftId: string;
+  ean?: string | null;
+  priceGross?: number | null;
+}): Promise<
+  | {
+      ok: true;
+      updatedAt: string;
+      priceGross: number | null;
+      ean: string;
+      marginPct: number | null;
+      meetsThreshold: boolean | null;
+      requiredMarginPct: number | null;
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    const parsed = QuickFieldsInput.parse(input);
+    await requireSession();
+    const sb = await supabaseServer();
+    const { data: draft } = await sb
+      .from('drafts')
+      .select('id, allegro_account_id, status, category_id, parameters, price_gross, purchase_gross, calculation, updated_at')
+      .eq('id', parsed.draftId)
+      .maybeSingle();
+    if (!draft) return { ok: false, error: 'Nie znaleziono szkicu' };
+    await requireSession({ accountId: draft.allegro_account_id });
+
+    if (!EDITABLE_STATUSES.has(draft.status)) {
+      return { ok: false, error: 'Szkic został już zaakceptowany i nie można go edytować' };
+    }
+
+    const defs = draft.category_id ? await categoryParameters(draft.allegro_account_id, draft.category_id) : [];
+    let nextParams = (Array.isArray(draft.parameters) ? draft.parameters : []) as ParamValue[];
+    let nextEan = extractEanFromParams(nextParams, defs);
+
+    const patch: Record<string, unknown> = {};
+
+    if (parsed.ean !== undefined) {
+      const applied = applyEanToParameters(nextParams, defs, parsed.ean ?? '');
+      if (!applied.ok) return { ok: false, error: applied.error };
+      nextParams = applied.parameters;
+      nextEan = applied.ean;
+      patch.parameters = nextParams;
+    }
+
+    const prevPrice = draft.price_gross != null ? Number(draft.price_gross) : null;
+    const nextPrice = parsed.priceGross !== undefined ? parsed.priceGross : prevPrice;
+    const priceChanged = parsed.priceGross !== undefined && nextPrice !== prevPrice;
+
+    let nextCalc = (draft.calculation as CalculationSnapshot | null) ?? null;
+    if (priceChanged) {
+      patch.price_gross = nextPrice;
+      if (nextPrice != null && draft.purchase_gross != null && draft.category_id) {
+        nextCalc = await calculationSnapshot(draft.allegro_account_id, draft.category_id, nextPrice, Number(draft.purchase_gross));
+      } else if (nextPrice == null) {
+        nextCalc = null;
+      }
+      patch.calculation = nextCalc;
+    }
+
+    let updatedAt: string = draft.updated_at;
+    if (Object.keys(patch).length > 0) {
+      const { data: updated, error } = await sb
+        .from('drafts')
+        .update(patch)
+        .eq('id', draft.id)
+        .select('updated_at')
+        .single();
+      if (error || !updated) {
+        return { ok: false, error: error?.message.includes('po akceptacji') ? 'Szkic został już zaakceptowany i nie można go edytować' : 'Nie udało się zapisać zmian szkicu' };
+      }
+      updatedAt = updated.updated_at;
+      revalidatePath('/drafts');
+    }
+
+    return {
+      ok: true,
+      updatedAt,
+      priceGross: nextPrice,
+      ean: nextEan,
+      marginPct: nextCalc?.result?.marginPct ?? null,
+      meetsThreshold: nextCalc?.meetsThreshold ?? null,
+      requiredMarginPct: nextCalc?.requiredMarginPct ?? null,
+    };
+  } catch (e) {
+    if (e instanceof z.ZodError) return { ok: false, error: 'Sprawdź podane wartości (cena musi być dodatnia, kod EAN poprawny).' };
+    return { ok: false, error: message(e) };
+  }
 }

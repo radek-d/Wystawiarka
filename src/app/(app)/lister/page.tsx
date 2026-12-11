@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getWorkspace } from '@/lib/accounts';
 import { supabaseServer } from '@/lib/supabase';
 import { chatgptConfig } from '@/lib/chatgptClient';
+import { activeServerAiProvider } from '@/lib/geminiClient';
 import { EmptyState } from '@/components/common';
 import { ListerClient, type DraftRecord } from '@/components/lister/ListerClient';
 
@@ -39,6 +40,7 @@ export default async function ListerPage({ searchParams }: { searchParams: Promi
   const chatgpt = !hasChatgptConfig ? 'unconfigured' : g?.status === 'connected' && g.plan_usage ? 'ready' : 'disconnected';
   const account = draft ? accounts.find((a) => a.id === draft.allegro_account_id) : current;
   if (!account) return <EmptyState title="Brak konta Allegro">Nie masz dostępu do żadnego konta Allegro. Poproś administratora o dostęp.</EmptyState>;
+  const aiProvider = activeServerAiProvider();
   return <ListerClient key={draft?.id ?? `new-${account.id}`} account={account} draft={draft} viewAccountId={current?.id ?? null}
-    aiEnabled={!!process.env.ANTHROPIC_API_KEY} chatgpt={chatgpt} />;
+    aiEnabled={aiProvider !== null} aiProvider={aiProvider} chatgpt={chatgpt} />;
 }

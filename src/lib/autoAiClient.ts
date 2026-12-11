@@ -1,5 +1,5 @@
 // Automatyczny klient AI (po stronie przeglądarki): wybiera dostępny silnik
-// w kolejności Claude API → ChatGPT OAuth (serwer) → lokalny pomocnik ChatGPT (2 kroki).
+// w kolejności Claude API → Gemini API → ChatGPT OAuth (serwer) → lokalny pomocnik ChatGPT (2 kroki).
 import { helperGenerate } from '../components/chatgptHelper';
 import type { ParamValue } from './allegroParams';
 import { api, ApiError } from './clientApi';
@@ -7,21 +7,23 @@ import { factsToText, type OfferContent, type ProductFacts } from './offerConten
 
 export type AiRuntime = {
   aiEnabled: boolean;
+  geminiEnabled?: boolean;
   chatgpt: 'unconfigured' | 'disconnected' | 'ready';
   helperReady: boolean;
 };
 
-type Engine = 'claude' | 'chatgpt' | 'helper' | 'none';
+type Engine = 'claude' | 'gemini' | 'chatgpt' | 'helper' | 'none';
 
 function pickEngine(runtime: AiRuntime): Engine {
   if (runtime.aiEnabled) return 'claude';
+  if (runtime.geminiEnabled) return 'gemini';
   if (runtime.chatgpt === 'ready') return 'chatgpt';
   if (runtime.helperReady) return 'helper';
   return 'none';
 }
 
 const NO_AI_MESSAGE =
-  'Brak skonfigurowanego silnika AI. Połącz pomocnika ChatGPT albo skonfiguruj klucz ANTHROPIC_API_KEY.';
+  'Brak skonfigurowanego silnika AI. Połącz pomocnika ChatGPT albo skonfiguruj klucz ANTHROPIC_API_KEY lub GEMINI_API_KEY.';
 
 type LocalPrepared = {
   status: 'prepared';
@@ -82,7 +84,7 @@ export async function autoSelectCategory(opts: {
     return firstCategory(res);
   }
 
-  if (engine === 'claude' || engine === 'chatgpt') {
+  if (engine === 'claude' || engine === 'gemini' || engine === 'chatgpt') {
     const res = await api<CategoryResponse>('/api/ai/suggest-categories', {
       json: { ...base, useAi: true, mode: engine },
     });
@@ -140,9 +142,9 @@ export async function autoGenerateOffer(opts: {
     force: opts.force,
   };
 
-  if (engine === 'claude' || engine === 'chatgpt') {
+  if (engine === 'claude' || engine === 'gemini' || engine === 'chatgpt') {
     const res = await api<OfferResult>('/api/ai/generate-offer', {
-      json: { ...base, mode: engine === 'claude' ? 'generate' : 'chatgpt' },
+      json: { ...base, mode: engine === 'claude' ? 'generate' : engine },
     });
     return normalizeOfferResult(res);
   }
@@ -205,7 +207,7 @@ export async function autoSuggestParameters(opts: {
     draftId: opts.draftId ?? undefined,
   };
 
-  if (engine === 'claude' || engine === 'chatgpt') {
+  if (engine === 'claude' || engine === 'gemini' || engine === 'chatgpt') {
     const res = await api<ParamsResponse>('/api/ai/suggest-parameters', {
       json: { ...base, mode: engine },
     });

@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { getWorkspace } from '@/lib/accounts';
 import { extractEanFromParams, type ParamValue } from '@/lib/allegroParams';
 import { chatgptConfig } from '@/lib/chatgptClient';
+import { activeServerAiProvider } from '@/lib/geminiClient';
 import { safeHttpsUrl } from '@/lib/safeUrl';
 import { supabaseServer } from '@/lib/supabase';
 import { EmptyState } from '@/components/common';
@@ -121,6 +122,7 @@ export default async function DraftsPage() {
     };
   });
 
+  const aiProvider = activeServerAiProvider();
   return (
     <div className="space-y-4">
       <div>
@@ -130,7 +132,8 @@ export default async function DraftsPage() {
       <DraftsQueue
         rows={rows}
         account={{ id: current.id, name: current.name }}
-        aiEnabled={!!process.env.ANTHROPIC_API_KEY}
+        aiEnabled={aiProvider !== null}
+        aiProvider={aiProvider}
         chatgpt={chatgpt}
       />
     </div>

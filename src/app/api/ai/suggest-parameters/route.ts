@@ -1,5 +1,5 @@
 // Podpowiedz parametry: model dostaje dane produktu i definicje pól kategorii, zwraca wartości z fragmentem źródła.
-// Silnik: Claude API (mode=claude), ChatGPT OAuth (mode=chatgpt) albo plan ChatGPT przez lokalnego pomocnika (local_prepare → pomocnik → local_result).
+// Silnik: Claude API (mode=claude), Gemini API (mode=gemini), ChatGPT OAuth (mode=chatgpt) albo plan ChatGPT przez lokalnego pomocnika (local_prepare → pomocnik → local_result).
 // Każda sugestia przechodzi walidację typu, słownika i zakresu; pola już wypełnione nie są nadpisywane.
 // Każdy parametr przyjmujemy tylko przy pełnym potwierdzeniu: cały cytat w danych produktu i wartość w cytacie.
 import { z } from 'zod';
@@ -8,6 +8,7 @@ import { categoryParameters } from '@/lib/allegroClient';
 import { autoMatchParameters, checkParam, fullyConfirmed, normText as norm, type ParamValue } from '@/lib/allegroParams';
 import { acceptLocalOutput, runChatgptJob } from '@/lib/chatgptClient';
 import { jsonSchemaOf } from '@/lib/chatgptPlan';
+import { geminiEnabled, geminiModels, runGeminiJob } from '@/lib/geminiClient';
 import { escapeXmlTag } from '@/lib/offerContent';
 import { errorResponse, HttpError, readJson, requireSession } from '@/lib/supabase';
 
@@ -21,7 +22,7 @@ const Body = z.object({
   specs: z.array(z.object({ name: z.string().max(500), value: z.string().max(5000) })).max(80).optional(),
   filledIds: z.array(z.string()).max(300).default([]),
   draftId: z.uuid().nullish(),
-  mode: z.enum(['claude', 'chatgpt', 'local_prepare', 'local_result']).default('claude'),
+  mode: z.enum(['claude', 'gemini', 'chatgpt', 'local_prepare', 'local_result']).default('claude'),
   local: z.object({
     text: z.string().max(200_000),
     model: z.string().max(100).optional(),
@@ -60,6 +61,8 @@ export async function POST(req: Request) {
       return Response.json({ status: 'prepared', instructions: SYSTEM, input: user, schema: jsonSchemaOf(Suggestions) });
     }
 
+    const useGemini = b.mode === 'gemini' || (b.mode === 'claude' && !process.env.ANTHROPIC_API_KEY && geminiEnabled());
+
     let output: z.infer<typeof Suggestions>;
     let cached = false;
     if (b.mode === 'local_result') {
@@ -67,6 +70,8 @@ export async function POST(req: Request) {
       output = await acceptLocalOutput({ kind: 'suggest_parameters', schema: Suggestions, system: SYSTEM, user, out: b.local, draftId: b.draftId, label: 'parametrów' });
     } else if (b.mode === 'chatgpt') {
       ({ output, cached } = await runChatgptJob({ kind: 'suggest_parameters', system: SYSTEM, user, schema: Suggestions, userId: s.userId, draftId: b.draftId, label: 'parametrów' }));
+    } else if (useGemini) {
+      ({ output, cached } = await runGeminiJob({ kind: 'suggest_parameters', model: geminiModels().fast, maxTokens: 4096, draftId: b.draftId, schema: Suggestions, system: SYSTEM, user }));
     } else {
       ({ output, cached } = await runAiJob({ kind: 'suggest_parameters', model: models().fast, maxTokens: 3000, draftId: b.draftId, schema: Suggestions, system: SYSTEM, user }));
     }

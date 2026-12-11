@@ -406,4 +406,38 @@ describe('autoAiClient', () => {
       expect(apiMock).not.toHaveBeenCalled();
     });
   });
+
+  describe('6. runtime.geminiEnabled === true (Gemini API mode)', () => {
+    const runtime: AiRuntime = { aiEnabled: false, geminiEnabled: true, chatgpt: 'disconnected', helperReady: false };
+
+    it('routes category, offer, and parameter requests with mode: gemini', async () => {
+      apiMock
+        .mockResolvedValueOnce({ suggestions: [{ ...sampleCategory, reason: 'Pasuje' }], ai: true })
+        .mockResolvedValueOnce({ status: 'ok', content: sampleOffer, cached: false })
+        .mockResolvedValueOnce({ suggestions: [], rejected: [] });
+
+      const cat = await autoSelectCategory({ accountId: 'acc-1', title: sampleFacts.title!, facts: sampleFacts, runtime });
+      const offer = await autoGenerateOffer({ facts: sampleFacts, runtime });
+      const params = await autoSuggestParameters({ accountId: 'acc-1', categoryId: '12345', facts: sampleFacts, runtime });
+
+      expect(cat).toEqual(sampleCategory);
+      expect(offer).toEqual({ status: 'ok', content: sampleOffer, cached: false });
+      expect(params).toEqual({ suggestions: [], rejected: [] });
+      expect(apiMock).toHaveBeenNthCalledWith(
+        1,
+        '/api/ai/suggest-categories',
+        expect.objectContaining({ json: expect.objectContaining({ mode: 'gemini', useAi: true }) }),
+      );
+      expect(apiMock).toHaveBeenNthCalledWith(
+        2,
+        '/api/ai/generate-offer',
+        expect.objectContaining({ json: expect.objectContaining({ mode: 'gemini' }) }),
+      );
+      expect(apiMock).toHaveBeenNthCalledWith(
+        3,
+        '/api/ai/suggest-parameters',
+        expect.objectContaining({ json: expect.objectContaining({ mode: 'gemini' }) }),
+      );
+    });
+  });
 });

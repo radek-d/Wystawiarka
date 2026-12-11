@@ -1,7 +1,8 @@
-// Generuj z Claude (mode=generate), z planu ChatGPT użytkownika (mode=chatgpt) albo przygotuj prompt do ręcznego wklejenia w Claude Chat (mode=prompt).
+// Generuj z Claude/Gemini (mode=generate|gemini), z planu ChatGPT użytkownika (mode=chatgpt) albo przygotuj prompt do ręcznego wklejenia w Claude Chat (mode=prompt).
 import { z } from 'zod';
 import { chatPrompt, generateOffer } from '@/lib/aiOfferGenerator';
 import { acceptLocal, generateOfferWithChatGPT, prepareLocal } from '@/lib/chatgptClient';
+import { geminiEnabled, generateOfferWithGemini } from '@/lib/geminiClient';
 import { factsTooShort, validateOfferContent } from '@/lib/offerContent';
 import { errorResponse, HttpError, readJson, requireSession } from '@/lib/supabase';
 
@@ -16,7 +17,7 @@ const Facts = z.object({
   notes: z.string().max(5000).optional(),
 });
 const Body = z.object({
-  mode: z.enum(['generate', 'chatgpt', 'local_prepare', 'local_result', 'prompt']).default('generate'),
+  mode: z.enum(['generate', 'gemini', 'chatgpt', 'local_prepare', 'local_result', 'prompt']).default('generate'),
   facts: Facts,
   draftId: z.uuid().nullish(),
   force: z.boolean().optional(),
@@ -43,9 +44,12 @@ export async function POST(req: Request) {
       return Response.json(c.status === 'ok' ? { ...c, issues: validateOfferContent(c.content, { brand: facts.brand }) } : c);
     }
     if (mode === 'local_result' && !local) throw new HttpError(400, 'Brak wyniku z pomocnika', 'BAD_REQUEST');
+    const useGemini = mode === 'gemini' || (mode === 'generate' && !process.env.ANTHROPIC_API_KEY && geminiEnabled());
     const r = mode === 'local_result' ? await acceptLocal(facts, local!, draftId)
       : mode === 'chatgpt'
       ? await generateOfferWithChatGPT(facts, s.userId, { draftId, force })
+      : useGemini
+      ? await generateOfferWithGemini(facts, { draftId, force })
       : await generateOffer(facts, { draftId, force });
     if (r.status !== 'ok') return Response.json(r);
     return Response.json({ ...r, issues: validateOfferContent(r.content, { brand: facts.brand }) });

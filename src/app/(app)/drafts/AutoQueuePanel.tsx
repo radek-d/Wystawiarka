@@ -56,6 +56,7 @@ function describeError(e: unknown, fallback: string): string {
 export function useAutoQueueRunner(opts: {
   accountId: string;
   aiEnabled: boolean;
+  aiProvider?: 'claude' | 'gemini' | null;
   chatgpt: 'unconfigured' | 'disconnected' | 'ready';
 }): AutoQueueRunner {
   const router = useRouter();
@@ -72,8 +73,13 @@ export function useAutoQueueRunner(opts: {
 
   const helperReady = helperStatus.state === 'connected' && helperStatus.planUsage;
   const runtime: AiRuntime = useMemo(
-    () => ({ aiEnabled: opts.aiEnabled, chatgpt: opts.chatgpt, helperReady }),
-    [opts.aiEnabled, opts.chatgpt, helperReady],
+    () => ({
+      aiEnabled: opts.aiProvider === 'claude' || (opts.aiProvider === undefined && opts.aiEnabled),
+      geminiEnabled: opts.aiProvider === 'gemini',
+      chatgpt: opts.chatgpt,
+      helperReady,
+    }),
+    [opts.aiEnabled, opts.aiProvider, opts.chatgpt, helperReady],
   );
   const runtimeRef = useRef(runtime);
   useEffect(() => {
@@ -97,13 +103,15 @@ export function useAutoQueueRunner(opts: {
     };
   }, []);
 
-  const aiLabel = opts.aiEnabled
-    ? 'Claude API'
-    : opts.chatgpt === 'ready'
-      ? 'ChatGPT Online'
-      : helperReady
-        ? 'Pomocnik ChatGPT'
-        : 'Brak AI';
+  const aiLabel = opts.aiProvider === 'gemini'
+    ? 'Gemini API'
+    : opts.aiProvider === 'claude' || opts.aiEnabled
+      ? 'Claude API'
+      : opts.chatgpt === 'ready'
+        ? 'ChatGPT Online'
+        : helperReady
+          ? 'Pomocnik ChatGPT'
+          : 'Brak AI';
   const aiReady = aiLabel !== 'Brak AI';
 
   const setStage = useCallback(async (draftId: string, meta: AutoQueueMeta) => {
@@ -467,7 +475,7 @@ export function AutoQueuePanel({
 
       {!runner.aiReady && (
         <p className="text-xs text-bad">
-          Brak aktywnego silnika AI — skonfiguruj Claude API, połącz ChatGPT w Ustawieniach AI lub uruchom lokalnego pomocnika ChatGPT, aby automat mógł generować opisy.
+          Brak aktywnego silnika AI — skonfiguruj Gemini API lub Claude API, połącz ChatGPT w Ustawieniach AI albo uruchom lokalnego pomocnika ChatGPT, aby automat mógł generować opisy.
         </p>
       )}
     </section>

@@ -52,11 +52,13 @@ export function DraftsQueue({
   rows,
   account,
   aiEnabled,
+  aiProvider,
   chatgpt,
 }: {
   rows: QueueRow[];
   account: { id: string; name: string };
   aiEnabled: boolean;
+  aiProvider?: 'claude' | 'gemini' | null;
   chatgpt: 'unconfigured' | 'disconnected' | 'ready';
 }) {
   const router = useRouter();
@@ -70,7 +72,7 @@ export function DraftsQueue({
   const [results, setResults] = useState<Record<string, ItemResult>>({});
   const [pending, start] = useTransition();
 
-  const runner = useAutoQueueRunner({ accountId: account.id, aiEnabled, chatgpt });
+  const runner = useAutoQueueRunner({ accountId: account.id, aiEnabled, aiProvider, chatgpt });
 
   const visible = useMemo(() => {
     const t = TABS.find((x) => x.key === tab)!;

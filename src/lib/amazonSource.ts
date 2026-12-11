@@ -106,7 +106,8 @@ export function normalizeExtensionProduct(
     currency: priced?.currency ?? null,
     images,
     readAt,
-    deliveryText: raw.deliveryText ? decode(raw.deliveryText) : null,
+    // undefined = wtyczka sprzed 2.9.2 (nie czyta terminu), null = karta bez terminu dostawy.
+    deliveryText: raw.deliveryText === undefined ? undefined : raw.deliveryText ? decode(raw.deliveryText) : null,
     variants: raw.variants ?? [],
   };
 }

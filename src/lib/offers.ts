@@ -1,6 +1,7 @@
 import 'server-only';
 // Rejestr ofert konta z danymi kalkulacji ze szkicu (kategoria, koszt Amazon, prowizja, marża) — wspólny dla pulpitu i /offers.
-import { supabaseServer } from '@/lib/supabase';
+import { supabaseAdmin, supabaseServer } from '@/lib/supabase';
+import { allegro } from '@/lib/allegroClient';
 import { pricingSettings, type CalculationSnapshot } from '@/lib/pricingServer';
 import { meetsThreshold } from '@/lib/pricingCalculator';
 
@@ -9,9 +10,13 @@ export type OfferRow = {
   amazonUrl: string | null; draftId: string | null; updatedAt: string; imageUrl: string | null;
   category: string | null; topCategory: string | null;
   purchaseGross: number | null; commissionPct: number | null; marginPct: number | null; belowThreshold: boolean;
+  /** Czas wysyłki w Allegro (PT24H…) i termin dostawy z amazon.pl (tylko oferty z Wystawiarki). */
+  handlingTime: string | null; deliveryDate: string | null; deliveryReadAt: string | null; deliveryMissing: boolean;
 };
 
-type Draft = { category_name: string | null; category_path: string | null; purchase_gross: number | null; calculation: CalculationSnapshot | null };
+type Delivery = { delivery_date: string | null; read_at: string | null; error: string | null };
+type Draft = { category_name: string | null; category_path: string | null; purchase_gross: number | null; calculation: CalculationSnapshot | null;
+  draft_delivery: Delivery | Delivery[] | null };
 
 /**
  * Oferty konta (bez archiwum). Wyszukiwanie i status filtrujemy w bazie, bo po imporcie konto ma dziesiątki tysięcy ofert;
@@ -20,7 +25,7 @@ type Draft = { category_name: string | null; category_path: string | null; purch
 export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | 'status' | 'limit'> & { own?: boolean } = {}, limit = 1000): Promise<OfferRow[] & { total?: number }> {
   const sb = await supabaseServer();
   let query = sb.from('offers')
-    .select('id, allegro_offer_id, title, status, price_gross, amazon_url, draft_id, updated_at, image_url, drafts!offers_draft_id_fkey(category_name, category_path, purchase_gross, calculation)', { count: 'exact' })
+    .select('id, allegro_offer_id, title, status, price_gross, amazon_url, draft_id, updated_at, image_url, handling_time, handling_read_at, drafts!offers_draft_id_fkey(category_name, category_path, purchase_gross, calculation, draft_delivery(delivery_date, read_at, error))', { count: 'exact' })
     .eq('allegro_account_id', accountId).is('archived_at', null);
   const q = f.q?.trim().slice(0, 120).replace(/[%_,()*"\\]/g, ' ').trim();
   if (q) query = query.or(`title.ilike.%${q}%,allegro_offer_id.eq.${q.replace(/\D/g, '') || '0'}`);
@@ -35,6 +40,7 @@ export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | '
   ]);
   const rows: OfferRow[] & { total?: number } = (data ?? []).map((o) => {
     const d = o.drafts as unknown as Draft | null;
+    const del = Array.isArray(d?.draft_delivery) ? d.draft_delivery[0] : d?.draft_delivery;
     const calc = d?.calculation?.result;
     const price = o.price_gross != null ? Number(o.price_gross) : null;
     // Migawka ze szkicu dotyczy ceny z chwili zapisu; po zmianie ceny w Allegro jej marża już nie obowiązuje („Brak danych”).
@@ -48,10 +54,33 @@ export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | '
       commissionPct: calc?.commissionPct ?? null, marginPct: margin,
       // Marża tylko gdy migawka dotyczy aktualnej ceny; próg według jej przedziału i minimalny zarobek 10 zł.
       belowThreshold: margin != null && calc != null && price != null && !meetsThreshold(price, calc, thresholds),
+      handlingTime: o.handling_time, deliveryDate: del?.delivery_date ?? null, deliveryReadAt: del?.read_at ?? null,
+      deliveryMissing: !!del && !del.delivery_date && !!del.error,
     };
   });
+  await fillHandlingTimes(accountId, rows, (data ?? []).filter((o) => !o.handling_read_at || Date.now() - Date.parse(o.handling_read_at) > 86_400_000).map((o) => o.id));
   rows.total = count ?? rows.length;
   return rows;
+}
+
+/**
+ * Czas wysyłki nie przychodzi w liście ofert Allegro, więc dla widocznych wierszy czytamy go z oferty (tylko odczyt)
+ * i zapamiętujemy na dobę. shortcut: najwyżej 25 ofert na wyświetlenie; przy dużych listach reszta uzupełni się przy kolejnych.
+ */
+async function fillHandlingTimes(accountId: string, rows: OfferRow[], staleIds: string[]) {
+  const todo = rows.filter((r) => staleIds.includes(r.id) && r.status !== 'DELETED' && r.status !== 'ENDED').slice(0, 25);
+  const admin = supabaseAdmin();
+  for (let i = 0; i < todo.length; i += 5) {
+    await Promise.all(todo.slice(i, i + 5).map(async (r) => {
+      try {
+        const { data } = await allegro<{ delivery?: { handlingTime?: string | null } }>(accountId, `/sale/product-offers/${encodeURIComponent(r.allegroOfferId)}`);
+        r.handlingTime = data.delivery?.handlingTime ?? null;
+        await admin.from('offers').update({ handling_time: r.handlingTime, handling_read_at: new Date().toISOString() }).eq('id', r.id);
+      } catch {
+        // Brak odczytu nie blokuje rejestru; spróbujemy przy następnym wyświetleniu.
+      }
+    }));
+  }
 }
 
 export type OfferFilter = { q?: string; cat?: string; status?: string; sort?: string; limit?: string };

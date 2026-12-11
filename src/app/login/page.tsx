@@ -56,9 +56,13 @@ function LoginForm() {
 
   return (
     <form onSubmit={onSubmit} className="w-full max-w-sm space-y-4 rounded-xl border bg-background p-6 shadow-sm">
-      <div>
-        <h1 className="text-xl font-semibold">Wystawiarka</h1>
-        <p className="text-sm text-muted-foreground">Zaloguj się kontem zespołu.</p>
+      <div className="flex items-center gap-3">
+        {/* eslint-disable-next-line @next/next/no-img-element -- mała statyczna ikona */}
+        <img src="/logo.png" alt="" className="size-10 rounded-lg" />
+        <div>
+          <h1 className="text-xl font-semibold">Wystawiarka</h1>
+          <p className="text-sm text-muted-foreground">Zaloguj się kontem zespołu.</p>
+        </div>
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="email">E-mail</Label>

@@ -25,7 +25,9 @@ export function DeliveryRefresher() {
         if (stopped) return;
         try {
           const raw = await importViaExtension(item.url);
-          await saveAmazonDelivery({ draftId: item.draftId, deliveryText: raw.deliveryText ?? null });
+          await saveAmazonDelivery(raw.deliveryText === undefined
+            ? { draftId: item.draftId, deliveryText: null, error: 'Zaktualizuj wtyczkę Galeria Amazon do wersji 2.9.2 — ta wersja nie odczytuje terminu dostawy' }
+            : { draftId: item.draftId, deliveryText: raw.deliveryText ?? null });
         } catch (e) {
           await saveAmazonDelivery({ draftId: item.draftId, deliveryText: null, error: e instanceof Error ? e.message : 'Błąd odczytu amazon.pl' }).catch(() => {});
         }

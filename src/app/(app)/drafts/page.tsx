@@ -121,7 +121,8 @@ export default async function DraftsPage() {
       autoQueue: parseAutoQueue(d.source_data),
       delivery: deliveryByDraft.get(d.id) ?? null,
       // To samo co polityka drafts_delete w bazie; tu tylko do pokazania przycisku.
-      canDelete: (!!session.fullAccess || d.created_by === session.userId) && !d.allegro_offer_id && !['APPROVED', 'CREATING', 'UNCERTAIN'].includes(d.status),
+      // Szkic z ofertą: serwer usunie go dopiero, gdy Allegro potwierdzi, że oferty już nie ma.
+      canDelete: (!!session.fullAccess || d.created_by === session.userId) && !['APPROVED', 'CREATING', 'UNCERTAIN', 'PENDING_PUBLISH'].includes(d.status),
     };
   });
 

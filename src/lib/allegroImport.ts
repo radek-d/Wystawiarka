@@ -48,6 +48,9 @@ async function refreshOffers(account: string, ids: string[]): Promise<number> {
       const { error } = await supabaseAdmin().from('offers').update({ status: 'DELETED', updated_at: new Date().toISOString() })
         .eq('allegro_account_id', account).in('allegro_offer_id', gone);
       if (error) throw new Error(`offers DELETED: ${error.message}`);
+      // Szkice tych ofert też dostają znacznik, żeby zniknęły z zakładki „W Allegro”.
+      await supabaseAdmin().from('drafts').update({ status: 'DELETED_IN_ALLEGRO' })
+        .eq('allegro_account_id', account).in('allegro_offer_id', gone);
     }
   }
   return found;

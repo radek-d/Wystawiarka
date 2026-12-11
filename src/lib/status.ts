@@ -12,6 +12,7 @@ export const DRAFT_STATUS: Record<string, { label: string; tone: Tone; hint: str
   ACTIVE: { label: 'Aktywna w Allegro', tone: 'ok', hint: '' },
   ERROR: { label: 'Błąd', tone: 'bad', hint: 'Sprawdź przyczynę i ponów' },
   UNCERTAIN: { label: 'Wynik niepewny', tone: 'warn', hint: 'Sprawdzamy stan w Allegro przed ponowieniem' },
+  DELETED_IN_ALLEGRO: { label: 'Usunięta w Allegro', tone: 'neutral', hint: 'Oferty nie ma już w Allegro — możesz usunąć szkic' },
 };
 
 export const TONE_CLASS: Record<Tone, string> = {

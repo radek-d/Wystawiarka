@@ -12,6 +12,7 @@ import { safeHttpsUrl } from '@/lib/safeUrl';
 import { approveDrafts, checkAllegroState, deleteDraft, returnForFix, type ItemResult } from './actions';
 import { AutoQueuePanel, useAutoQueueRunner, type AutoQueueMeta } from './AutoQueuePanel';
 import { QuickReviewCard } from './QuickReviewCard';
+import { deliveryDayLabel, handlingLabel } from '@/lib/amazonDelivery';
 
 export type QueueRow = {
   id: string;
@@ -38,8 +39,7 @@ export type QueueRow = {
   delivery: { delivery_date: string | null; handling_time: string | null; read_at: string | null; error: string | null } | null;
 };
 
-const HANDLING_LABEL = (h: string) => { const days = Number(h.match(/^PT(\d+)H$/)?.[1] ?? 0) / 24; return days === 1 ? '1 dzień' : `${days} dni`; };
-const dateLabel = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', timeZone: 'Europe/Warsaw' });
+
 
 const TABS = [
   { key: 'decide', label: 'Do decyzji', statuses: ['PENDING_APPROVAL'] },
@@ -135,7 +135,7 @@ export function DraftsQueue({
                         {r.offerId && <Pill tone="ok">Oferta {r.offerId}</Pill>}
                         {r.delivery?.delivery_date && r.delivery.handling_time && (
                           <span title={r.delivery.read_at ? `Odczyt amazon.pl: ${new Date(r.delivery.read_at).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}` : undefined}><Pill tone="neutral">
-                            Amazon: {dateLabel(r.delivery.delivery_date)} → wysyłka {HANDLING_LABEL(r.delivery.handling_time)}
+                            Amazon: {deliveryDayLabel(r.delivery.delivery_date)} → wysyłka {handlingLabel(r.delivery.handling_time)}
                           </Pill></span>
                         )}
                         {r.delivery && !r.delivery.delivery_date && r.delivery.error && <span title={r.delivery.error}><Pill tone="warn">Brak terminu dostawy na amazon.pl</Pill></span>}
@@ -265,7 +265,7 @@ export function DraftsQueue({
       </ConfirmDialog>
 
       <ConfirmDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)} title="Usunąć szkic?"
-        description={`${deleting?.title || 'Szkic bez tytułu'} · konto ${account.name}. Szkic i jego zdjęcia zostaną usunięte na stałe, bez możliwości przywrócenia.`}
+        description={`${deleting?.title || 'Szkic bez tytułu'} · konto ${account.name}. Szkic i jego zdjęcia zostaną usunięte na stałe, bez możliwości przywrócenia.${deleting?.offerId ? ` Najpierw sprawdzimy w Allegro, że oferty ${deleting.offerId} już nie ma — oferty w Allegro nie usuwamy.` : ""}`}
         confirmLabel="Usuń szkic" destructive
         onConfirm={async () => {
           const r = await deleteDraft(deleting!.id);

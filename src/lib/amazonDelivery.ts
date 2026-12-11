@@ -47,3 +47,16 @@ export function handlingTimeFor(deliveryDate: string, readAt: string): string {
   const hours = ALLEGRO_HANDLING_HOURS.find((h) => h >= wanted * 24) ?? ALLEGRO_HANDLING_HOURS.at(-1)!;
   return `PT${hours}H`;
 }
+
+/** „1 dzień”, „2 dni”… z czasu wysyłki Allegro (PT24H…). */
+export function handlingLabel(h: string | null | undefined): string {
+  const hours = Number(h?.match(/^PT(\d+)H$/)?.[1] ?? NaN);
+  if (h === 'PT0S') return 'natychmiast';
+  if (!Number.isFinite(hours)) return h ?? '—';
+  const days = hours / 24;
+  return days === 1 ? '1 dzień' : `${days} dni`;
+}
+
+/** „13 grudnia” z daty RRRR-MM-DD. */
+export const deliveryDayLabel = (iso: string) =>
+  new Date(`${iso}T12:00:00Z`).toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', timeZone: 'Europe/Warsaw' });

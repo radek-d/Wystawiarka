@@ -93,7 +93,6 @@ describe('normalizeExtensionProduct', () => {
         'https://images-eu.ssl-images-amazon.com/images/I/81b.jpg',
       ],
       readAt: 'T',
-      deliveryText: null,
       variants: [],
     });
   });

@@ -3,7 +3,7 @@
 // zwrot do poprawy z powodem, sprawdzenie stanu operacji w Allegro.
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { categoryParameters, productsByGtin } from '@/lib/allegroClient';
+import { allegro, AllegroError, categoryParameters, productsByGtin } from '@/lib/allegroClient';
 import { extractEanFromParams, isValidGtin, normalizeGtin, type ParamValue } from '@/lib/allegroParams';
 import { applyEanToParameters, parseBatchAmazonUrls } from '@/lib/autoQueueHelpers';
 import { confirmPendingCreate, createOfferFromDraft } from '@/lib/offerPublisher';
@@ -73,16 +73,45 @@ const STORAGE_PATH_RE = /^[0-9a-f-]+\/[0-9a-f-]+\/[0-9a-f-]+\.jpg$/i;
 
 /** Usunięcie szkicu bez oferty w Allegro. Kto może, rozstrzyga RLS (autor albo szefostwo); zdjęcia znikają z magazynu. */
 export async function deleteDraft(id: string): Promise<{ ok: boolean; error?: string }> {
-  await requireSession();
+  const session = await requireSession();
   const draftId = z.uuid().parse(id);
   const sb = await supabaseServer();
   const { data: imgs } = await sb.from('draft_images').select('storage_path, original_path').eq('draft_id', draftId);
-  const { data: gone, error } = await sb.from('drafts').delete().eq('id', draftId).select('id');
-  if (error || !gone?.length) return { ok: false, error: 'Nie możesz usunąć tego szkicu (ma już ofertę w Allegro, jest w trakcie tworzenia albo nie jest Twój).' };
+  const { data: draft } = await sb.from('drafts').select('allegro_account_id, allegro_offer_id, created_by, status').eq('id', draftId).maybeSingle();
+  if (draft?.allegro_offer_id) {
+    // Szkic z ofertą: usuwamy tylko, gdy Allegro potwierdzi, że oferty już nie ma (np. usunięta ręcznie w Allegro).
+    const gone = await removeDraftOfDeletedOffer(session, draftId, draft);
+    if (!gone.ok) return gone;
+  } else {
+    const { data: gone, error } = await sb.from('drafts').delete().eq('id', draftId).select('id');
+    if (error || !gone?.length) return { ok: false, error: 'Nie możesz usunąć tego szkicu (jest w trakcie tworzenia albo nie jest Twój).' };
+  }
   const validPaths = [...new Set((imgs ?? []).flatMap((i) => [i.storage_path, i.original_path]).filter((p): p is string => !!p && STORAGE_PATH_RE.test(p)))];
   if (validPaths.length) await sb.storage.from('product-images').remove(validPaths);
   revalidatePath('/drafts');
   return { ok: true };
+}
+
+async function removeDraftOfDeletedOffer(
+  session: { userId: string; fullAccess: boolean },
+  draftId: string,
+  draft: { allegro_account_id: string; allegro_offer_id: string; created_by: string | null; status: string },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  await requireSession({ accountId: draft.allegro_account_id });
+  if (!session.fullAccess && draft.created_by !== session.userId) return { ok: false, error: 'Możesz usunąć tylko swój szkic.' };
+  if (['APPROVED', 'CREATING', 'UNCERTAIN', 'PENDING_PUBLISH'].includes(draft.status)) return { ok: false, error: 'Szkic jest w trakcie operacji w Allegro — poczekaj na jej wynik.' };
+  try {
+    await allegro(draft.allegro_account_id, `/sale/product-offers/${encodeURIComponent(draft.allegro_offer_id)}`);
+    return { ok: false, error: `Oferta ${draft.allegro_offer_id} nadal istnieje w Allegro. Usuń ją najpierw w Allegro (albo w rejestrze ofert), potem usuń szkic.` };
+  } catch (e) {
+    if (!(e instanceof AllegroError && e.status === 404)) return { ok: false, error: `Nie udało się sprawdzić oferty w Allegro: ${message(e)}` };
+  }
+  const admin = supabaseAdmin();
+  // Wpis w rejestrze ofert zostaje (z historią), tylko bez powiązania ze szkicem.
+  await admin.from('offers').update({ status: 'DELETED', draft_id: null, updated_at: new Date().toISOString() })
+    .eq('allegro_account_id', draft.allegro_account_id).eq('allegro_offer_id', draft.allegro_offer_id);
+  const { error } = await admin.from('drafts').delete().eq('id', draftId);
+  return error ? { ok: false, error: 'Nie udało się usunąć szkicu.' } : { ok: true };
 }
 
 // ---------- Automatyczna kolejka szkiców i szybka weryfikacja (EAN + cena) ----------

@@ -63,6 +63,7 @@ async function applyHandlingTime(draftId: string, accountId: string, offerId: st
     await allegro(accountId, path, { method: 'PATCH', body: request });
     await admin.from('allegro_operations').update({ status: 'confirmed', updated_at: new Date().toISOString() }).eq('id', op?.id ?? '');
     await admin.from('draft_delivery').update({ applied_handling_time: handlingTime, applied_at: new Date().toISOString() }).eq('draft_id', draftId);
+    await admin.from('offers').update({ handling_time: handlingTime, handling_read_at: new Date().toISOString() }).eq('allegro_account_id', accountId).eq('allegro_offer_id', offerId);
     return `zmieniono z ${current ?? 'brak'} na ${handlingTime}`;
   } catch (e) {
     const error = e instanceof Error ? e.message : 'Błąd Allegro';

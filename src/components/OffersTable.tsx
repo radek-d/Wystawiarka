@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 import { formatPLN, formatPct } from '@/lib/pricingCalculator';
 import { OFFER_LIMITS, type OfferFilter, type OfferRow } from '@/lib/offers';
 import { safeHttpsUrl } from '@/lib/safeUrl';
+import { deliveryDayLabel, handlingLabel } from '@/lib/amazonDelivery';
 import { Pill } from '@/components/common';
 import { buttonVariants } from '@/components/ui/button';
 import { AutoSubmit } from '@/components/AutoSubmit';
@@ -44,7 +45,8 @@ export function OffersTable({ rows, web, remove, edit }: { rows: OfferRow[]; web
         <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
           <tr>
             <th className="px-5 py-3 font-medium">Oferta Allegro</th><th className="px-3 py-3 font-medium">Kategoria</th>
-            <th className="px-3 py-3 font-medium">Cena Allegro</th><th className="px-3 py-3 font-medium">Cena Amazon</th>
+            <th className="px-3 py-3 font-medium">Cena Allegro</th><th className="px-3 py-3 font-medium">Wysyłka Allegro</th>
+            <th className="px-3 py-3 font-medium">Cena Amazon</th><th className="px-3 py-3 font-medium">Dostawa Amazon</th>
             <th className="px-3 py-3 font-medium">Prowizja</th><th className="px-3 py-3 font-medium">Marża</th>
             <th className="px-3 py-3 font-medium">Status</th><th className="px-5 py-3"><span className="sr-only">Działania</span></th>
           </tr>
@@ -75,7 +77,11 @@ export function OffersTable({ rows, web, remove, edit }: { rows: OfferRow[]; web
                 </td>
                 <td className="px-3 py-3">{o.category ?? '—'}</td>
                 <td className="px-3 py-3 whitespace-nowrap">{o.priceGross != null ? formatPLN(o.priceGross) : '—'}</td>
+                <td className="px-3 py-3 whitespace-nowrap">{o.handlingTime ? handlingLabel(o.handlingTime) : '—'}</td>
                 <td className="px-3 py-3 whitespace-nowrap">{o.purchaseGross != null ? formatPLN(o.purchaseGross) : '—'}</td>
+                <td className="px-3 py-3 whitespace-nowrap" title={o.deliveryReadAt ? `Odczyt amazon.pl: ${new Date(o.deliveryReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}` : undefined}>
+                  {o.deliveryDate ? deliveryDayLabel(o.deliveryDate) : o.deliveryMissing ? <span className="text-warn">brak terminu</span> : '—'}
+                </td>
                 <td className="px-3 py-3 whitespace-nowrap">{o.commissionPct != null ? formatPct(o.commissionPct) : '—'}</td>
                 <td className={cn('px-3 py-3 font-semibold whitespace-nowrap', o.marginPct == null ? 'text-muted-foreground' : o.belowThreshold ? 'text-bad' : 'text-ok')}>
                   {o.marginPct != null ? formatPct(o.marginPct) : 'Brak danych'}

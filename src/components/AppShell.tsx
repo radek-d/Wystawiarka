@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
-import { FilePlus2, FileStack, KeyRound, LayoutGrid, List, Loader2, LogOut, Menu, Settings, Sparkles, Users, X } from 'lucide-react';
+import { Bell, FilePlus2, FileStack, KeyRound, LayoutGrid, List, Loader2, LogOut, Menu, Settings, Sparkles, Users, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { switchAccount, signOut } from '@/app/actions';
 import type { Account } from '@/lib/accounts';
@@ -32,6 +32,7 @@ export function AppShell({ accounts, current, user, children }: Props) {
       { href: '/offers', label: 'Oferty', icon: List },
       { href: '/lister', label: 'Nowa oferta', icon: FilePlus2 },
       { href: '/drafts', label: 'Szkice', icon: FileStack },
+      { href: '/alerts', label: 'Alerty', icon: Bell },
     ] },
     { label: 'Konfiguracja', items: [
       ...(user.fullAccess ? [{ href: '/settings/team', label: 'Zespół', icon: Users }] : []),
@@ -55,7 +56,8 @@ export function AppShell({ accounts, current, user, children }: Props) {
   const sidebar = (
     <div className="flex h-full flex-col">
       <Link href="/" className="flex h-14 items-center gap-2.5 border-b border-sidebar-border px-4" onClick={() => setMenuOpen(false)}>
-        <span className="grid size-7 place-items-center rounded-md bg-primary text-sm font-semibold text-primary-foreground">W</span>
+        {/* eslint-disable-next-line @next/next/no-img-element -- mała statyczna ikona */}
+        <img src="/logo.png" alt="" className="size-7 rounded-md" />
         <span className="text-[15px] font-semibold tracking-tight text-foreground">Wystawiarka</span>
       </Link>
 

@@ -1,0 +1,106 @@
+{
+  "manifest_version": 3,
+  "name": "Galeria Amazon",
+  "version": "2.9.0",
+  "description": "Panel z podglądem i pobieraniem zdjęć z oferty Amazon oraz mostek importu dla Wystawiarki.",
+  "permissions": [
+    "downloads",
+    "storage"
+  ],
+  "action": {
+    "default_title": "Pokaż lub ukryj galerię"
+  },
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.amazon.pl/*",
+        "https://*.amazon.de/*",
+        "https://*.amazon.com/*",
+        "https://*.amazon.co.uk/*",
+        "https://*.amazon.fr/*",
+        "https://*.amazon.it/*",
+        "https://*.amazon.es/*",
+        "https://*.amazon.nl/*",
+        "https://*.amazon.se/*",
+        "https://*.amazon.com.be/*",
+        "https://*.amazon.ie/*",
+        "https://*.amazon.ca/*",
+        "https://*.amazon.com.mx/*",
+        "https://*.amazon.com.br/*",
+        "https://*.amazon.co.jp/*",
+        "https://*.amazon.in/*",
+        "https://*.amazon.com.au/*",
+        "https://*.amazon.sg/*",
+        "https://*.amazon.ae/*",
+        "https://*.amazon.sa/*",
+        "https://*.amazon.eg/*",
+        "https://*.amazon.com.tr/*",
+        "https://*.amazon.co.za/*",
+        "https://*.amazon.cn/*"
+      ],
+      "run_at": "document_idle",
+      "js": [
+        "amazon-links.js",
+        "gallery.js",
+        "panel.js"
+      ]
+    },
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://*.vercel.app/*"
+      ],
+      "run_at": "document_idle",
+      "js": [
+        "wystawiarka-bridge.js"
+      ]
+    }
+  ],
+  "host_permissions": [
+    "https://*.media-amazon.com/*",
+    "https://*.ssl-images-amazon.com/*",
+    "https://*.images-amazon.com/*",
+    "https://*.amazon.com/*",
+    "https://*.amazon.pl/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "editor.html"
+      ],
+      "matches": [
+        "https://*.amazon.pl/*",
+        "https://*.amazon.de/*",
+        "https://*.amazon.com/*",
+        "https://*.amazon.co.uk/*",
+        "https://*.amazon.fr/*",
+        "https://*.amazon.it/*",
+        "https://*.amazon.es/*",
+        "https://*.amazon.nl/*",
+        "https://*.amazon.se/*",
+        "https://*.amazon.com.be/*",
+        "https://*.amazon.ie/*",
+        "https://*.amazon.ca/*",
+        "https://*.amazon.com.mx/*",
+        "https://*.amazon.com.br/*",
+        "https://*.amazon.co.jp/*",
+        "https://*.amazon.in/*",
+        "https://*.amazon.com.au/*",
+        "https://*.amazon.sg/*",
+        "https://*.amazon.ae/*",
+        "https://*.amazon.sa/*",
+        "https://*.amazon.eg/*",
+        "https://*.amazon.com.tr/*",
+        "https://*.amazon.co.za/*",
+        "https://*.amazon.cn/*"
+      ]
+    }
+  ]
+}

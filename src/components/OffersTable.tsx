@@ -78,7 +78,10 @@ export function OffersTable({ rows, web, remove, edit }: { rows: OfferRow[]; web
                 <td className="px-3 py-3">{o.category ?? '—'}</td>
                 <td className="px-3 py-3 whitespace-nowrap">{o.priceGross != null ? formatPLN(o.priceGross) : '—'}</td>
                 <td className="px-3 py-3 whitespace-nowrap">{o.handlingTime ? handlingLabel(o.handlingTime) : '—'}</td>
-                <td className="px-3 py-3 whitespace-nowrap">{o.purchaseGross != null ? formatPLN(o.purchaseGross) : '—'}</td>
+                <td className="px-3 py-3 whitespace-nowrap" title={o.purchaseReadAt ? `Odczyt amazon.pl: ${new Date(o.purchaseReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}` : undefined}>
+                  {o.purchaseGross != null ? formatPLN(o.purchaseGross) : '—'}
+                  {o.purchaseReadAt && <span className="block text-xs text-muted-foreground">{new Date(o.purchaseReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>}
+                </td>
                 <td className="px-3 py-3 whitespace-nowrap" title={o.deliveryReadAt ? `Odczyt amazon.pl: ${new Date(o.deliveryReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}` : undefined}>
                   {o.deliveryDate ? deliveryDayLabel(o.deliveryDate) : o.deliveryMissing ? <span className="text-warn">brak terminu</span> : '—'}
                 </td>

@@ -2,14 +2,15 @@
 
 import { useEffect } from 'react';
 import { importViaExtension, isExtensionReady, pingExtension } from '@/lib/extensionBridge';
-import { dueDeliveryChecks, saveAmazonDelivery } from '@/app/(app)/drafts/actions';
+import { dueDeliveryChecks, dueOfferAmazonChecks, saveAmazonDelivery, saveOfferAmazonRead } from '@/app/(app)/drafts/actions';
 
 const EVERY_MS = 15 * 60_000;
 const LOCK = 'wystawiarka-delivery-refresh';
 
 /**
- * Gdy Wystawiarka jest otwarta, a wtyczka aktywna, co 15 minut sprawdza w tle terminy dostawy z amazon.pl
- * (po kilka ofert, każda najwyżej co 6 h) i zapisuje je; serwer ustawia z nich czas wysyłki w Allegro.
+ * Gdy Wystawiarka jest otwarta, a wtyczka aktywna, co 15 minut czyta w tle karty amazon.pl (po kilka, każda najwyżej co 6 h):
+ * ceny i terminy dostawy ofert z linkiem Amazon (także starych) oraz terminy dostawy szkiców. Serwer przelicza marżę
+ * i ustawia czas wysyłki tylko w ofertach utworzonych przez Wystawiarkę.
  */
 export function DeliveryRefresher() {
   useEffect(() => {
@@ -20,6 +21,14 @@ export function DeliveryRefresher() {
       if (Date.now() - lock < EVERY_MS - 60_000) return;
       if (!(isExtensionReady() || (await pingExtension(1500)))) return;
       localStorage.setItem(LOCK, String(Date.now()));
+      for (const item of await dueOfferAmazonChecks(5).catch(() => [])) {
+        if (stopped) return;
+        try {
+          await saveOfferAmazonRead({ offerId: item.offerId, product: await importViaExtension(item.url) });
+        } catch (e) {
+          await saveOfferAmazonRead({ offerId: item.offerId, error: e instanceof Error ? e.message : 'Błąd odczytu amazon.pl' }).catch(() => {});
+        }
+      }
       const due = await dueDeliveryChecks(5).catch(() => []);
       for (const item of due) {
         if (stopped) return;

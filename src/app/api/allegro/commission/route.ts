@@ -1,9 +1,8 @@
 // Prowizja Allegro dla kategorii i ceny (kalkulator Allegro, D4) oraz sugerowana cena z końcówką ,99.
 import { z } from 'zod';
 import { commissionPreview } from '@/lib/allegroClient';
-import { calculate, DEFAULT_THRESHOLDS, meetsThreshold, requiredMargin } from '@/lib/pricingCalculator';
-import { pricingSettings } from '@/lib/pricingServer';
-import { lowestPrice99 } from '@/lib/priceSearch';
+import { calculate, meetsThreshold, requiredMargin } from '@/lib/pricingCalculator';
+import { pricingSettings, suggestPrice99 } from '@/lib/pricingServer';
 import { errorResponse, readJson, requireSession } from '@/lib/supabase';
 
 const Body = z.object({
@@ -26,7 +25,7 @@ export async function POST(req: Request) {
       : null;
 
     let suggestion = null;
-    if (b.suggest && b.purchaseGross != null) suggestion = await suggest(b.account, b.categoryId, b.purchaseGross, deliveryFeeGross, thresholds);
+    if (b.suggest && b.purchaseGross != null) suggestion = await suggestPrice99(b.account, b.categoryId, b.purchaseGross, deliveryFeeGross, thresholds);
 
     return Response.json({
       commissionGross, deliveryFeeGross, result,
@@ -39,17 +38,3 @@ export async function POST(req: Request) {
   }
 }
 
-/**
- * Najniższa cena X,99 spełniająca próg własnego przedziału i minimalny zarobek na czysto (MIN_PROFIT_NET). Prowizję dla każdej sprawdzanej ceny
- * podaje Allegro; wyszukiwanie z wykrywaniem skoków prowizji jest w lowestPrice99.
- */
-async function suggest(account: string, categoryId: string, purchaseGross: number, deliveryFeeGross: number, thresholds: typeof DEFAULT_THRESHOLDS) {
-  // Cache obietnic: równoległe sprawdzenia tej samej ceny dzielą jedno zapytanie do Allegro.
-  const cache = new Map<number, Promise<number>>();
-  const commissionAt = (p: number) => {
-    if (!cache.has(p)) cache.set(p, commissionPreview(account, categoryId, p));
-    return cache.get(p)!;
-  };
-  const s = await lowestPrice99({ purchaseGross, commissionAt, deliveryFeeGross, thresholds });
-  return s && { ...s, checks: cache.size };
-}

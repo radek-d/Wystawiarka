@@ -8,6 +8,8 @@ import { extractEanFromParams, isValidGtin, normalizeGtin, type ParamValue } fro
 import { applyEanToParameters, parseBatchAmazonUrls } from '@/lib/autoQueueHelpers';
 import { confirmPendingCreate, createOfferFromDraft } from '@/lib/offerPublisher';
 import { DELIVERY_REFRESH_HOURS, recordDelivery } from '@/lib/deliverySync';
+import { ExtensionAmazonPayloadSchema, normalizeAmazonUrl, normalizeExtensionProduct } from '@/lib/amazonSource';
+import { recordOfferAmazon } from '@/lib/offerAmazonSync';
 import { calculationSnapshot, type CalculationSnapshot } from '@/lib/pricingServer';
 import { ConfigError, HttpError, requireSession, supabaseAdmin, supabaseServer } from '@/lib/supabase';
 
@@ -359,7 +361,7 @@ export async function saveAmazonDelivery(input: { draftId: string; deliveryText:
 }
 
 /**
- * Szkice z linkiem amazon.pl do sprawdzenia terminu dostawy (oferty z Wystawiarki i szkice z ostatnich 30 dni),
+ * Szkice bez oferty (z ostatnich 30 dni) z linkiem amazon.pl do sprawdzenia terminu dostawy,
  * najdawniej sprawdzane najpierw. Wybrane od razu oznacza jako sprawdzane, żeby inne karty ich nie dublowały.
  */
 export async function dueDeliveryChecks(limit = 5): Promise<{ draftId: string; url: string }[]> {
@@ -368,7 +370,7 @@ export async function dueDeliveryChecks(limit = 5): Promise<{ draftId: string; u
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
   const { data: drafts } = await sb.from('drafts').select('id, allegro_account_id, amazon_url')
     .like('amazon_url', 'https://www.amazon.pl/%')
-    .or(`allegro_offer_id.not.is.null,updated_at.gte.${since}`)
+    .is('allegro_offer_id', null).gte('updated_at', since)
     .limit(1000);
   if (!drafts?.length) return [];
   const { data: checks } = await sb.from('draft_delivery').select('draft_id, checked_at').in('draft_id', drafts.map((d) => d.id));
@@ -383,4 +385,52 @@ export async function dueDeliveryChecks(limit = 5): Promise<{ draftId: string; u
   const now = new Date().toISOString();
   await admin.from('draft_delivery').upsert(due.map((d) => ({ draft_id: d.id, allegro_account_id: d.allegro_account_id, checked_at: now })));
   return due.map((d) => ({ draftId: d.id, url: d.amazon_url! }));
+}
+
+/**
+ * Oferty z linkiem amazon.pl do odczytu ceny i terminu dostawy (z Wystawiarki i stare z dopisanym linkiem), najdawniej sprawdzane najpierw.
+ * Każda najwyżej co DELIVERY_REFRESH_HOURS godzin, czyli około 4 razy na dobę. Wybrane od razu oznacza jako sprawdzane.
+ */
+export async function dueOfferAmazonChecks(limit = 5): Promise<{ offerId: string; url: string }[]> {
+  await requireSession();
+  const sb = await supabaseServer();
+  // shortcut: 1000 ofert z linkiem na zapytanie; przy większej liczbie przenieść wybór do funkcji SQL z blokadą.
+  const { data: offers } = await sb.from('offers').select('id, allegro_account_id, amazon_url')
+    .like('amazon_url', 'https://www.amazon.pl/%').is('archived_at', null).not('status', 'in', '("DELETED","ENDED")').limit(1000);
+  if (!offers?.length) return [];
+  const { data: checks } = await sb.from('offer_amazon').select('offer_id, checked_at').in('offer_id', offers.map((o) => o.id));
+  const checkedAt = new Map((checks ?? []).map((c) => [c.offer_id, c.checked_at ? Date.parse(c.checked_at) : 0]));
+  const cutoff = Date.now() - DELIVERY_REFRESH_HOURS * 3_600_000;
+  const due = offers.filter((o) => (checkedAt.get(o.id) ?? 0) < cutoff)
+    .sort((a, b) => (checkedAt.get(a.id) ?? 0) - (checkedAt.get(b.id) ?? 0))
+    .slice(0, Math.min(Math.max(limit, 1), 20));
+  if (!due.length) return [];
+  const now = new Date().toISOString();
+  await supabaseAdmin().from('offer_amazon').upsert(due.map((o) => ({ offer_id: o.id, allegro_account_id: o.allegro_account_id, checked_at: now })));
+  return due.map((o) => ({ offerId: o.id, url: o.amazon_url! }));
+}
+
+const SaveOfferAmazonInput = z.object({ offerId: z.uuid(), product: z.unknown().optional(), error: z.string().max(500).nullish() });
+
+/** Zapis odczytu karty amazon.pl przez wtyczkę dla oferty (cena, termin dostawy, marża). W Allegro nic się nie zmienia. */
+export async function saveOfferAmazonRead(input: z.input<typeof SaveOfferAmazonInput>) {
+  try {
+    const parsed = SaveOfferAmazonInput.parse(input);
+    await requireSession();
+    const sb = await supabaseServer();
+    const { data: offer } = await sb.from('offers').select('id, allegro_account_id, amazon_url').eq('id', parsed.offerId).maybeSingle();
+    if (!offer) return { ok: false as const, error: 'Nie znaleziono oferty' };
+    await requireSession({ accountId: offer.allegro_account_id });
+    const link = offer.amazon_url ? normalizeAmazonUrl(offer.amazon_url) : null;
+    if (!link) return { ok: false as const, error: 'Oferta nie ma poprawnego linku Amazon' };
+    if (parsed.error || parsed.product === undefined) {
+      return await recordOfferAmazon(offer.id, { price: null, currency: null, error: parsed.error ?? 'Błąd odczytu amazon.pl' });
+    }
+    const raw = ExtensionAmazonPayloadSchema.safeParse(parsed.product);
+    if (!raw.success) return await recordOfferAmazon(offer.id, { price: null, currency: null, error: 'Wtyczka zwróciła niepełne dane karty' });
+    const p = normalizeExtensionProduct(raw.data, link);
+    return await recordOfferAmazon(offer.id, { price: p.price, currency: p.currency, deliveryText: p.deliveryText });
+  } catch (e) {
+    return { ok: false as const, error: message(e) };
+  }
 }

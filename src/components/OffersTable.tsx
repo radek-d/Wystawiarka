@@ -9,7 +9,7 @@ import { Pill } from '@/components/common';
 import { buttonVariants } from '@/components/ui/button';
 import { AutoSubmit } from '@/components/AutoSubmit';
 import { TopScroll } from '@/components/TopScroll';
-import { EditOfferButton, RemoveOfferButton } from '@/app/(app)/offers/OfferActions';
+import { EditOfferButton, ReadAmazonButton, RemoveOfferButton } from '@/app/(app)/offers/OfferActions';
 
 export const OFFER_STATUS: Record<string, { label: string; tone: 'ok' | 'neutral' | 'warn' }> = {
   ACTIVE: { label: 'Aktywna', tone: 'ok' }, INACTIVE: { label: 'Nieaktywna', tone: 'warn' }, ENDED: { label: 'Zakończona', tone: 'neutral' },
@@ -80,6 +80,7 @@ export function OffersTable({ rows, web, remove, edit }: { rows: OfferRow[]; web
                 <td className="px-3 py-3 whitespace-nowrap">{o.handlingTime ? handlingLabel(o.handlingTime) : '—'}</td>
                 <td className="px-3 py-3 whitespace-nowrap" title={o.purchaseReadAt ? `Odczyt amazon.pl: ${new Date(o.purchaseReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}` : undefined}>
                   {o.purchaseGross != null ? formatPLN(o.purchaseGross) : '—'}
+                  {o.amazonUrl && o.status !== 'DELETED' && o.status !== 'ENDED' && <ReadAmazonButton id={o.id} url={o.amazonUrl} />}
                   {o.purchaseReadAt && <span className="block text-xs text-muted-foreground">{new Date(o.purchaseReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>}
                 </td>
                 <td className="px-3 py-3 whitespace-nowrap" title={o.deliveryReadAt ? `Odczyt amazon.pl: ${new Date(o.deliveryReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}` : undefined}>

@@ -55,3 +55,21 @@ export function DeliveryRefresher() {
   }, []);
   return null;
 }
+
+/** Odczyt ceny i dostawy jednej oferty od razu (po dopisaniu linku albo przyciskiem w rejestrze). Zwraca komunikat dla użytkownika. */
+export async function readOfferAmazonNow(offerId: string, url: string): Promise<{ ok: boolean; message: string }> {
+  if (!(isExtensionReady() || (await pingExtension(2000)))) {
+    return { ok: false, message: 'Brak aktywnej wtyczki Galeria Amazon — cena odczyta się, gdy wtyczka będzie włączona.' };
+  }
+  let body: unknown;
+  try {
+    body = { offerId, product: await importViaExtension(url) };
+  } catch (e) {
+    body = { offerId, error: errorText(e) };
+  }
+  const res = await api<{ ok: boolean; price?: number | null; error?: string }>('/api/amazon/refresh', { json: body }).catch((e) => ({ ok: false, error: errorText(e), price: null }));
+  if (!res.ok) return { ok: false, message: res.error ?? 'Nie udało się zapisać odczytu' };
+  return res.price != null
+    ? { ok: true, message: `Odczytano cenę z amazon.pl: ${res.price.toFixed(2).replace('.', ',')} zł` }
+    : { ok: false, message: 'Nie odczytano ceny z amazon.pl — szczegóły w Alertach.' };
+}

@@ -3,10 +3,11 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { Download } from 'lucide-react';
+import { Download, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
+import { readOfferAmazonNow } from '@/components/DeliveryRefresher';
 import { editOffer, loadOfferForEdit, removeOffer, type EditLoad, type OfferValues, type PriceMargin } from './actions';
 
 export function ImportButton({ accountId, accountName }: { accountId: string; accountName: string }) {
@@ -120,6 +121,10 @@ export function EditOfferButton({ id, offerId, title, accountName }: { id: strin
           }
           toast.success(r.message ?? 'Zapisano');
           router.refresh();
+          // Nowy link: od razu odczytujemy cenę z amazon.pl przez wtyczkę (w tle, okno już się zamyka).
+          if (form.amazonUrl.trim() && form.amazonUrl.trim() !== (load.amazonUrl ?? '')) {
+            void readOfferAmazonNow(id, form.amazonUrl.trim()).then((x) => { (x.ok ? toast.success : toast.warning)(x.message); router.refresh(); });
+          }
           return null;
         }}>
         {!load && <p className="text-muted-foreground">Wczytywanie aktualnych danych z Allegro…</p>}
@@ -166,5 +171,24 @@ export function EditOfferButton({ id, offerId, title, accountName }: { id: strin
         )}
       </ConfirmDialog>
     </>
+  );
+}
+
+/** Ręczny odczyt ceny z amazon.pl dla oferty z linkiem (przez wtyczkę). */
+export function ReadAmazonButton({ id, url }: { id: string; url: string }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  return (
+    <button type="button" className="ml-1 inline-flex align-middle text-muted-foreground hover:text-foreground disabled:opacity-50" disabled={busy}
+      title="Odczytaj cenę z amazon.pl teraz" aria-label="Odczytaj cenę z amazon.pl teraz"
+      onClick={async () => {
+        setBusy(true);
+        const x = await readOfferAmazonNow(id, url);
+        (x.ok ? toast.success : toast.warning)(x.message);
+        setBusy(false);
+        router.refresh();
+      }}>
+      <RefreshCw className={busy ? 'size-3.5 animate-spin' : 'size-3.5'} />
+    </button>
   );
 }

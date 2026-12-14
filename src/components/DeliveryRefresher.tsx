@@ -1,11 +1,17 @@
 'use client';
 
 import { useEffect } from 'react';
+import { api } from '@/lib/clientApi';
 import { importViaExtension, isExtensionReady, pingExtension } from '@/lib/extensionBridge';
-import { dueDeliveryChecks, dueOfferAmazonChecks, saveAmazonDelivery, saveOfferAmazonRead } from '@/app/(app)/drafts/actions';
 
 const EVERY_MS = 15 * 60_000;
 const LOCK = 'wystawiarka-delivery-refresh';
+const OLD_EXTENSION = 'Zaktualizuj wtyczkę Galeria Amazon do wersji 2.9.2 — ta wersja nie odczytuje terminu dostawy';
+
+type Due = { offers: { offerId: string; url: string }[]; drafts: { draftId: string; url: string }[] };
+// Zwykłe zapytania (nie akcje serwera), żeby odczyty w tle nie wstrzymywały przełączania stron.
+const save = (body: unknown) => api('/api/amazon/refresh', { json: body }).catch(() => undefined);
+const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Błąd odczytu amazon.pl');
 
 /**
  * Gdy Wystawiarka jest otwarta, a wtyczka aktywna, co 15 minut czyta w tle karty amazon.pl (po kilka, każda najwyżej co 6 h):
@@ -21,24 +27,25 @@ export function DeliveryRefresher() {
       if (Date.now() - lock < EVERY_MS - 60_000) return;
       if (!(isExtensionReady() || (await pingExtension(1500)))) return;
       localStorage.setItem(LOCK, String(Date.now()));
-      for (const item of await dueOfferAmazonChecks(5).catch(() => [])) {
+      const due = await api<Due>('/api/amazon/refresh').catch(() => null);
+      if (!due) return;
+      for (const item of due.offers) {
         if (stopped) return;
         try {
-          await saveOfferAmazonRead({ offerId: item.offerId, product: await importViaExtension(item.url) });
+          await save({ offerId: item.offerId, product: await importViaExtension(item.url) });
         } catch (e) {
-          await saveOfferAmazonRead({ offerId: item.offerId, error: e instanceof Error ? e.message : 'Błąd odczytu amazon.pl' }).catch(() => {});
+          await save({ offerId: item.offerId, error: errorText(e) });
         }
       }
-      const due = await dueDeliveryChecks(5).catch(() => []);
-      for (const item of due) {
+      for (const item of due.drafts) {
         if (stopped) return;
         try {
           const raw = await importViaExtension(item.url);
-          await saveAmazonDelivery(raw.deliveryText === undefined
-            ? { draftId: item.draftId, deliveryText: null, error: 'Zaktualizuj wtyczkę Galeria Amazon do wersji 2.9.2 — ta wersja nie odczytuje terminu dostawy' }
-            : { draftId: item.draftId, deliveryText: raw.deliveryText ?? null });
+          await save(raw.deliveryText === undefined
+            ? { draftId: item.draftId, deliveryText: null, error: OLD_EXTENSION }
+            : { draftId: item.draftId, deliveryText: raw.deliveryText?.slice(0, 300) ?? null });
         } catch (e) {
-          await saveAmazonDelivery({ draftId: item.draftId, deliveryText: null, error: e instanceof Error ? e.message : 'Błąd odczytu amazon.pl' }).catch(() => {});
+          await save({ draftId: item.draftId, deliveryText: null, error: errorText(e) });
         }
       }
     };

@@ -159,7 +159,7 @@ export async function loadOfferForEdit(id: string): Promise<EditLoad> {
 }
 
 const EditInput = z.object({
-  amazonUrl: z.string().max(500).nullable(),
+  amazonUrl: z.string().max(2000).nullable(), // linki Amazon z polskim tytułem w adresie bywają długie
   values: z.object({ title: z.string().trim().min(1).max(75), price: z.number().positive().max(1_000_000), stock: z.number().int().min(0).max(100_000) }).optional(),
   expected: z.object({ title: z.string(), price: z.number(), stock: z.number().int() }).optional(),
   acceptBelowThreshold: z.boolean().optional(),
@@ -277,7 +277,11 @@ export async function editOffer(id: string, raw: z.input<typeof EditInput>): Pro
     revalidatePath('/offers');
     return done.length ? { ok: true, message: `Zapisano: ${done.join(', ')}` } : { ok: false, error: 'Brak zmian do zapisania' };
   } catch (e) {
-    if (e instanceof z.ZodError) return { ok: false, error: 'Sprawdź pola: tytuł do 75 znaków, cena większa od zera, liczba sztuk całkowita.' };
+    if (e instanceof z.ZodError) {
+      return { ok: false, error: e.issues.some((i) => i.path[0] === 'amazonUrl')
+        ? 'Link Amazon jest za długi — skopiuj krótszy link do karty produktu.'
+        : 'Sprawdź pola: tytuł do 75 znaków, cena większa od zera, liczba sztuk całkowita.' };
+    }
     return { ok: false, error: e instanceof HttpError || e instanceof ConfigError ? e.message : 'Nieoczekiwany błąd' };
   }
 }

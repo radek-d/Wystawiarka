@@ -1,4 +1,5 @@
 import 'server-only';
+import { after } from 'next/server';
 // Rejestr ofert konta z danymi kalkulacji ze szkicu (kategoria, koszt Amazon, prowizja, marża) — wspólny dla pulpitu i /offers.
 import { supabaseAdmin, supabaseServer } from '@/lib/supabase';
 import { allegro } from '@/lib/allegroClient';
@@ -58,7 +59,9 @@ export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | '
       deliveryMissing: !!del && !del.delivery_date && !!del.error,
     };
   });
-  await fillHandlingTimes(accountId, rows, (data ?? []).filter((o) => !o.handling_read_at || Date.now() - Date.parse(o.handling_read_at) > 86_400_000).map((o) => o.id));
+  // Odczyt z Allegro po wysłaniu strony: nie wstrzymuje ładowania rejestru (nowe wartości widać przy kolejnym wejściu).
+  const stale = (data ?? []).filter((o) => !o.handling_read_at || Date.now() - Date.parse(o.handling_read_at) > 86_400_000).map((o) => o.id);
+  if (stale.length) after(() => fillHandlingTimes(accountId, rows, stale));
   rows.total = count ?? rows.length;
   return rows;
 }

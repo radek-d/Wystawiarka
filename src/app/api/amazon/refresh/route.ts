@@ -6,10 +6,18 @@ import { errorResponse, readJson, requireSession } from '@/lib/supabase';
 
 export const maxDuration = 120;
 
-/** Karty amazon.pl do odczytania teraz: oferty z linkiem i szkice bez oferty. */
-export async function GET() {
+/**
+ * Karty amazon.pl do odczytania teraz: oferty z linkiem i szkice bez oferty.
+ * ?account=<id>&force=1 — ręczne odświeżenie: wszystkie oferty konta z linkiem (do 200), bez szkiców.
+ */
+export async function GET(req: Request) {
   try {
     await requireSession();
+    const q = new URL(req.url).searchParams;
+    const account = z.uuid().safeParse(q.get('account'));
+    if (q.get('force') === '1' && account.success) {
+      return Response.json({ offers: await dueOfferAmazonChecks(200, { accountId: account.data, force: true }), drafts: [] });
+    }
     const [offers, drafts] = await Promise.all([dueOfferAmazonChecks(5), dueDeliveryChecks(5)]);
     return Response.json({ offers, drafts });
   } catch (e) {

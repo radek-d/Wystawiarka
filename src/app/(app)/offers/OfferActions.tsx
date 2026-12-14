@@ -192,3 +192,34 @@ export function ReadAmazonButton({ id, url }: { id: string; url: string }) {
     </button>
   );
 }
+
+/** Ręczne odświeżenie cen i dostaw z amazon.pl dla wszystkich ofert konta z linkiem (przez wtyczkę, po kolei, z postępem). */
+export function RefreshAmazonButton({ accountId, accountName }: { accountId: string; accountName: string }) {
+  const router = useRouter();
+  const [progress, setProgress] = useState<string | null>(null);
+  return (
+    <Button size="lg" variant="outline" disabled={progress !== null} title={`Odczytaj teraz ceny i dostawy z amazon.pl dla ofert z linkiem na koncie ${accountName}`}
+      onClick={async () => {
+        setProgress('Szukam ofert…');
+        try {
+          const { offers } = await api<{ offers: { offerId: string; url: string }[] }>(`/api/amazon/refresh?account=${accountId}&force=1`);
+          if (!offers.length) { toast.info('Żadna oferta na tym koncie nie ma linku amazon.pl.'); return; }
+          let ok = 0;
+          for (const [i, item] of offers.entries()) {
+            setProgress(`${i + 1}/${offers.length}`);
+            const x = await readOfferAmazonNow(item.offerId, item.url);
+            if (x.ok) ok += 1;
+            else if (x.message.startsWith('Brak aktywnej wtyczki')) { toast.warning(x.message); return; }
+          }
+          (ok === offers.length ? toast.success : toast.warning)(`Odczytano ceny ${ok} z ${offers.length} ofert${ok < offers.length ? ' — szczegóły w Alertach' : ''}.`);
+        } catch (e) {
+          toast.error(e instanceof ApiError ? e.message : 'Nie udało się odświeżyć cen');
+        } finally {
+          setProgress(null);
+          router.refresh();
+        }
+      }}>
+      <RefreshCw className={progress ? 'size-4 animate-spin' : 'size-4'} /> {progress ? `Odświeżanie ${progress}` : 'Odśwież ceny Amazon'}
+    </Button>
+  );
+}

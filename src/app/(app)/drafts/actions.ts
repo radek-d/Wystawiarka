@@ -391,19 +391,21 @@ export async function dueDeliveryChecks(limit = 5): Promise<{ draftId: string; u
  * Oferty z linkiem amazon.pl do odczytu ceny i terminu dostawy (z Wystawiarki i stare z dopisanym linkiem), najdawniej sprawdzane najpierw.
  * Każda najwyżej co DELIVERY_REFRESH_HOURS godzin, czyli około 4 razy na dobę. Wybrane od razu oznacza jako sprawdzane.
  */
-export async function dueOfferAmazonChecks(limit = 5): Promise<{ offerId: string; url: string }[]> {
-  await requireSession();
+export async function dueOfferAmazonChecks(limit = 5, opts: { accountId?: string; force?: boolean } = {}): Promise<{ offerId: string; url: string }[]> {
+  await requireSession(opts.accountId ? { accountId: opts.accountId } : {});
   const sb = await supabaseServer();
   // shortcut: 1000 ofert z linkiem na zapytanie; przy większej liczbie przenieść wybór do funkcji SQL z blokadą.
   const { data: offers } = await sb.from('offers').select('id, allegro_account_id, amazon_url')
-    .like('amazon_url', 'https://www.amazon.pl/%').is('archived_at', null).not('status', 'in', '("DELETED","ENDED")').limit(1000);
+    .like('amazon_url', 'https://www.amazon.pl/%').is('archived_at', null).not('status', 'in', '("DELETED","ENDED")')
+    .match(opts.accountId ? { allegro_account_id: opts.accountId } : {}).limit(1000);
   if (!offers?.length) return [];
   const { data: checks } = await sb.from('offer_amazon').select('offer_id, checked_at').in('offer_id', offers.map((o) => o.id));
   const checkedAt = new Map((checks ?? []).map((c) => [c.offer_id, c.checked_at ? Date.parse(c.checked_at) : 0]));
-  const cutoff = Date.now() - DELIVERY_REFRESH_HOURS * 3_600_000;
+  // force: ręczne „Odśwież ceny Amazon” — wszystkie oferty konta z linkiem, bez czekania 6 h.
+  const cutoff = opts.force ? Infinity : Date.now() - DELIVERY_REFRESH_HOURS * 3_600_000;
   const due = offers.filter((o) => (checkedAt.get(o.id) ?? 0) < cutoff)
     .sort((a, b) => (checkedAt.get(a.id) ?? 0) - (checkedAt.get(b.id) ?? 0))
-    .slice(0, Math.min(Math.max(limit, 1), 20));
+    .slice(0, Math.min(Math.max(limit, 1), opts.force ? 200 : 20));
   if (!due.length) return [];
   const now = new Date().toISOString();
   await supabaseAdmin().from('offer_amazon').upsert(due.map((o) => ({ offer_id: o.id, allegro_account_id: o.allegro_account_id, checked_at: now })));

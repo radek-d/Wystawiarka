@@ -6,7 +6,7 @@ import { categoryMargins, filterOffers, loadOffers } from '@/lib/offers';
 import { EmptyState } from '@/components/common';
 import { OfferFilters, OffersTable } from '@/components/OffersTable';
 import { buttonVariants } from '@/components/ui/button';
-import { ImportButton } from './OfferActions';
+import { ImportButton, RefreshAmazonButton } from './OfferActions';
 
 export const metadata: Metadata = { title: 'Oferty' };
 
@@ -25,6 +25,7 @@ export default async function OffersPage({ searchParams }: { searchParams: Promi
           <h1 className="text-4xl font-bold tracking-tight">Oferty</h1>
           <p className="mt-1 text-muted-foreground">Rejestr ofert konta {current.name} z powiązaniem do źródła Amazon.</p>
         </div>
+        <RefreshAmazonButton accountId={current.id} accountName={current.name} />
         {session.fullAccess && <ImportButton accountId={current.id} accountName={current.name} />}
         <Link href="/lister" className={buttonVariants({ size: 'lg' })}><Plus className="size-4" /> Dodaj ofertę</Link>
       </div>

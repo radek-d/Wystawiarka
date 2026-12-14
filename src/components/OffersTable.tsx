@@ -10,6 +10,7 @@ import { buttonVariants } from '@/components/ui/button';
 import { AutoSubmit } from '@/components/AutoSubmit';
 import { TopScroll } from '@/components/TopScroll';
 import { EditOfferButton, ReadAmazonButton, RemoveOfferButton } from '@/app/(app)/offers/OfferActions';
+import { allegroImage, OfferPreview } from '@/components/OfferPreview';
 
 export const OFFER_STATUS: Record<string, { label: string; tone: 'ok' | 'neutral' | 'warn' }> = {
   ACTIVE: { label: 'Aktywna', tone: 'ok' }, INACTIVE: { label: 'Nieaktywna', tone: 'warn' }, ENDED: { label: 'Zakończona', tone: 'neutral' },
@@ -58,13 +59,15 @@ export function OffersTable({ rows, web, remove, edit }: { rows: OfferRow[]; web
             return (
               <tr key={o.id} className="border-t">
                 <td className="px-5 py-3">
-                  <div className="flex items-center gap-3">
-                    {o.imageUrl
-                      // eslint-disable-next-line @next/next/no-img-element -- miniatura z serwera zdjęć Allegro, bez optymalizacji Next
-                      ? <img src={o.imageUrl} alt="" loading="lazy" className="size-9 shrink-0 rounded-lg border bg-white object-contain" />
-                      : <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-xs font-bold text-primary">{initials(o.topCategory)}</span>}
-                    <div className="min-w-0">
-                      <p className="truncate font-semibold">{o.title}</p>
+                  <div className="min-w-0">
+                    <OfferPreview o={o} web={web} status={s}>
+                      {o.imageUrl
+                        // eslint-disable-next-line @next/next/no-img-element -- miniatura 128 px z serwera zdjęć Allegro (oryginał waży ~0,4 MB)
+                        ? <img src={allegroImage(o.imageUrl, 's128')!} alt="" loading="lazy" className="size-9 shrink-0 rounded-lg border bg-white object-contain" />
+                        : <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-xs font-bold text-primary">{initials(o.topCategory)}</span>}
+                      <span className="truncate font-semibold hover:underline">{o.title}</span>
+                    </OfferPreview>
+                    <div className="min-w-0 pl-12">
                       <p className="text-xs text-muted-foreground">
                         <a href={`${web}/oferta/${o.allegroOfferId}`} target="_blank" rel="noreferrer" className="hover:underline">AL {o.allegroOfferId}</a>
                         {' '}

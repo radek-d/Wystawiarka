@@ -3,14 +3,14 @@ import { Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { formatPLN, formatPct } from '@/lib/pricingCalculator';
 import { OFFER_LIMITS, type OfferFilter, type OfferRow } from '@/lib/offers';
-import { safeHttpsUrl } from '@/lib/safeUrl';
+import { allegroImage, safeHttpsUrl } from '@/lib/safeUrl';
 import { deliveryDayLabel, handlingLabel } from '@/lib/amazonDelivery';
 import { Pill } from '@/components/common';
 import { buttonVariants } from '@/components/ui/button';
 import { AutoSubmit } from '@/components/AutoSubmit';
 import { TopScroll } from '@/components/TopScroll';
 import { EditOfferButton, ReadAmazonButton, RemoveOfferButton } from '@/app/(app)/offers/OfferActions';
-import { allegroImage, OfferPreview } from '@/components/OfferPreview';
+import { OfferPreview } from '@/components/OfferPreview';
 
 export const OFFER_STATUS: Record<string, { label: string; tone: 'ok' | 'neutral' | 'warn' }> = {
   ACTIVE: { label: 'Aktywna', tone: 'ok' }, INACTIVE: { label: 'Nieaktywna', tone: 'warn' }, ENDED: { label: 'Zakończona', tone: 'neutral' },

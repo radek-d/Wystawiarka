@@ -7,7 +7,7 @@ import { buttonVariants } from '@/components/ui/button';
 import { Pill } from '@/components/common';
 import { deliveryDayLabel, handlingLabel } from '@/lib/amazonDelivery';
 import { formatPLN, formatPct } from '@/lib/pricingCalculator';
-import { safeHttpsUrl } from '@/lib/safeUrl';
+import { allegroImage, safeHttpsUrl } from '@/lib/safeUrl';
 import type { Tone } from '@/lib/status';
 
 export type PreviewOffer = {
@@ -16,8 +16,6 @@ export type PreviewOffer = {
   commissionPct: number | null; marginPct: number | null; belowThreshold: boolean; amazonUrl: string | null; draftId: string | null;
 };
 
-/** Zdjęcia Allegro mają wersje rozmiarowe w ścieżce (/original/, /s128/, /s720/…). */
-export const allegroImage = (url: string | null, size: 's128' | 's720') => url?.replace(/^(https:\/\/a\.allegroimg\.com\/)[^/]+\//, `$1${size}/`) ?? null;
 const when = (iso: string) => new Date(iso).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 export function OfferPreview({ o, web, status, children }: { o: PreviewOffer; web: string; status: { label: string; tone: Tone }; children: ReactNode }) {

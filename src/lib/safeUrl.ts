@@ -13,3 +13,6 @@ export function safeHttpsUrl(raw: string | null | undefined): string | null {
     return null;
   }
 }
+
+/** Zdjęcia Allegro mają wersje rozmiarowe w ścieżce (/original/, /s128/, /s720/…); zwykły moduł, bo używa go też serwer. */
+export const allegroImage = (url: string | null, size: 's128' | 's720') => url?.replace(/^(https:\/\/a\.allegroimg\.com\/)[^/]+\//, `$1${size}/`) ?? null;

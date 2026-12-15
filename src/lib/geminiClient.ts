@@ -66,11 +66,20 @@ export function mapGeminiError(e: unknown): never {
   throw new HttpError(502, `Błąd Gemini API (${status ?? 'brak statusu'})`, 'AI_ERROR');
 }
 
+/** Model główny przeciążony, z wyczerpanym limitem albo zbyt wolny: przechodzimy na model zapasowy. */
 function isTransientOverload(e: unknown): boolean {
   const err = e as { status?: number; statusCode?: number; message?: string } | null;
   const status = typeof err?.status === 'number' ? err.status : err?.statusCode;
-  return status === 503 || status === 504 || /UNAVAILABLE|OVERLOADED|service_unavailable|high demand/i.test(String(err?.message ?? ''));
+  return status === 429 || status === 503 || status === 504
+    || /UNAVAILABLE|OVERLOADED|service_unavailable|high demand|RESOURCE_EXHAUSTED|rate limit|GEMINI_TIMEOUT/i.test(String(err?.message ?? ''));
 }
+
+/** Limit czasu jednej próby z modelem, który ma model zapasowy: zostaje czas na zapasowy przed limitem funkcji Vercel. */
+const PRIMARY_TIMEOUT_MS = 60_000;
+const withTimeout = <T,>(p: Promise<T>, ms: number) => Promise.race([
+  p,
+  new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`GEMINI_TIMEOUT po ${ms / 1000} s`)), ms)),
+]);
 
 type RunGeminiOpts<T extends z.ZodType> = {
   kind: AiKind;
@@ -127,7 +136,7 @@ export async function runGeminiJob<T extends z.ZodType>(
 
   let res;
   try {
-    res = await callModel(activeModel);
+    res = o.fallbackModel && o.fallbackModel !== activeModel ? await withTimeout(callModel(activeModel), PRIMARY_TIMEOUT_MS) : await callModel(activeModel);
   } catch (e) {
     if (o.fallbackModel && o.fallbackModel !== activeModel && isTransientOverload(e)) {
       activeModel = o.fallbackModel;

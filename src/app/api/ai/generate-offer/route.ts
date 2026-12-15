@@ -6,7 +6,7 @@ import { geminiEnabled, generateOfferWithGemini } from '@/lib/geminiClient';
 import { factsTooShort, validateOfferContent } from '@/lib/offerContent';
 import { errorResponse, HttpError, readJson, requireSession } from '@/lib/supabase';
 
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 const Facts = z.object({
   title: z.string().max(500).optional(),

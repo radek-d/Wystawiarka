@@ -4,11 +4,12 @@
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { allegro, AllegroError, categoryParameters, productsByGtin } from '@/lib/allegroClient';
-import { extractEanFromParams, isValidGtin, normalizeGtin, type ParamValue } from '@/lib/allegroParams';
-import { applyEanToParameters, parseBatchAmazonUrls } from '@/lib/autoQueueHelpers';
+import { autoMatchParameters, extractEanFromParams, isValidGtin, normalizeGtin, type ParamValue } from '@/lib/allegroParams';
+import { applyEanToParameters, fillEmpty, parseBatchAmazonUrls } from '@/lib/autoQueueHelpers';
 import { confirmPendingCreate, createOfferFromDraft } from '@/lib/offerPublisher';
 import { DELIVERY_REFRESH_HOURS, recordDelivery } from '@/lib/deliverySync';
 import { ExtensionAmazonPayloadSchema, normalizeAmazonUrl, normalizeExtensionProduct } from '@/lib/amazonSource';
+import type { ProductFacts } from '@/lib/offerContent';
 import { recordOfferAmazon } from '@/lib/offerAmazonSync';
 import { calculationSnapshot, type CalculationSnapshot } from '@/lib/pricingServer';
 import { ConfigError, HttpError, requireSession, supabaseAdmin, supabaseServer } from '@/lib/supabase';
@@ -187,20 +188,24 @@ const UpdateAutoQueueStageInput = z.object({
   state: z.enum(['queued', 'running', 'ready', 'error']),
   step: z.string().max(200),
   error: z.string().max(500).nullish(),
+  // Dane zebrane do tej pory: zostają w szkicu, gdy kolejny krok się nie uda. Uzupełniają tylko puste pola.
+  collected: z.object({
+    sourceData: z.record(z.string(), z.unknown()).optional(),
+    title: z.string().max(200).optional(),
+    purchaseGross: z.number().nonnegative().max(1_000_000).nullish(),
+    purchaseReadAt: z.iso.datetime({ offset: true }).nullish(),
+    category: z.object({ id: z.string().regex(/^\d{1,12}$/), name: z.string().max(300), path: z.string().max(1000) }).optional(),
+  }).optional(),
 });
+export type AutoQueueCollected = z.input<typeof UpdateAutoQueueStageInput>['collected'];
 
-export async function updateAutoQueueStage(input: {
-  draftId: string;
-  state: 'queued' | 'running' | 'ready' | 'error';
-  step: string;
-  error?: string | null;
-}): Promise<void> {
+export async function updateAutoQueueStage(input: z.input<typeof UpdateAutoQueueStageInput>): Promise<void> {
   const parsed = UpdateAutoQueueStageInput.parse(input);
   await requireSession();
   const sb = await supabaseServer();
   const { data: draft } = await sb
     .from('drafts')
-    .select('allegro_account_id, source_data')
+    .select('allegro_account_id, source_data, title, category_id, parameters, purchase_gross')
     .eq('id', parsed.draftId)
     .maybeSingle();
   if (!draft) return;
@@ -209,8 +214,9 @@ export async function updateAutoQueueStage(input: {
   const prevSource = draft.source_data && typeof draft.source_data === 'object' && !Array.isArray(draft.source_data)
     ? (draft.source_data as Record<string, unknown>)
     : {};
-  const nextSource = {
-    ...prevSource,
+  const c = parsed.collected;
+  const nextSource: Record<string, unknown> = {
+    ...fillEmpty(prevSource, c?.sourceData ?? {}),
     autoQueue: {
       state: parsed.state,
       step: parsed.step,
@@ -219,7 +225,19 @@ export async function updateAutoQueueStage(input: {
     },
   };
 
-  await sb.from('drafts').update({ source_data: nextSource }).eq('id', parsed.draftId);
+  const patch: Record<string, unknown> = { source_data: nextSource };
+  if (c?.title && !draft.title) patch.title = c.title;
+  if (c?.purchaseGross != null && draft.purchase_gross == null) {
+    Object.assign(patch, { purchase_gross: c.purchaseGross, purchase_currency: 'PLN', purchase_read_at: c.purchaseReadAt ?? null });
+  }
+  if (c?.category && !draft.category_id) {
+    const defs = await categoryParameters(draft.allegro_account_id, c.category.id).catch(() => []);
+    Object.assign(patch, {
+      category_id: c.category.id, category_name: c.category.name, category_path: c.category.path, category_confirmed: true,
+      parameters: autoMatchParameters(defs, { specs: nextSource.specs as ProductFacts['specs'] }, (draft.parameters ?? []) as ParamValue[]),
+    });
+  }
+  await sb.from('drafts').update(patch).eq('id', parsed.draftId);
 }
 
 const QuickFieldsInput = z.object({

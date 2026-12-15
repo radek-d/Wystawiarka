@@ -3,7 +3,8 @@
 import { cookies } from 'next/headers';
 import { z } from 'zod';
 import { ACCOUNT_COOKIE } from '@/lib/accounts';
-import { AllegroError } from '@/lib/allegroClient';
+import { AllegroError, categoryParameters } from '@/lib/allegroClient';
+import { enforceFixedParameters } from '@/lib/allegroParams';
 import { normalizeAmazonUrl } from '@/lib/amazonSource';
 import { OfferContentSchema, validateOfferContent } from '@/lib/offerContent';
 import { calculationSnapshot } from '@/lib/pricingServer';
@@ -97,13 +98,17 @@ export async function saveDraft(raw: SaveDraftInput): Promise<SaveResult> {
       }
     }
 
+    // Stałe parametry (Stan, Marka, Stan opakowania) przy każdym zapisie z kategorią — także bez AI i gdy formularz nie zdążył ich wczytać.
+    const defs = i.category ? await categoryParameters(accountId, i.category.id).catch(() => []) : [];
+    const parameters = enforceFixedParameters(defs, i.parameters);
+
     const title = i.content?.title ?? i.title ?? null;
     const row = {
       amazon_source_id: amazonSourceId, amazon_url: amazonUrl, source_data: i.sourceData,
       title, content: i.content ?? null,
       category_id: i.category?.id ?? null, category_name: i.category?.name ?? null, category_path: i.category?.path ?? null,
       category_confirmed: i.category?.confirmed ?? false,
-      parameters: i.parameters, price_gross: i.priceGross ?? null,
+      parameters, price_gross: i.priceGross ?? null,
       purchase_gross: i.purchaseGross ?? null, purchase_currency: i.purchaseGross != null ? 'PLN' : null,
       purchase_read_at: i.purchaseReadAt ?? null, stock: i.stock, calculation,
       status: i.submit ? 'PENDING_APPROVAL' : 'DRAFT',

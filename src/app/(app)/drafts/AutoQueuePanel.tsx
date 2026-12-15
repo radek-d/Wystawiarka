@@ -16,7 +16,7 @@ import { parseBatchAmazonUrls } from '@/lib/autoQueueHelpers';
 import type { AmazonLink, AmazonProduct } from '@/lib/amazonSource';
 import type { ProductFacts } from '@/lib/offerContent';
 import type { draftImages, saveDraft } from '@/app/(app)/lister/actions';
-import type { createQueuedDrafts } from './actions';
+import type { AutoQueueCollected, createQueuedDrafts } from './actions';
 
 // Zapisy kolejki przez zwykłe zapytania HTTP (nie akcje serwera), żeby trwający wsad nie wstrzymywał przełączania stron.
 type Ret<F extends (...a: never[]) => unknown> = Awaited<ReturnType<F>>;
@@ -129,11 +129,11 @@ export function useAutoQueueRunner(opts: {
         : 'brak';
   const aiReady = aiLabel !== 'brak';
 
-  const setStage = useCallback(async (draftId: string, meta: AutoQueueMeta) => {
+  const setStage = useCallback(async (draftId: string, meta: AutoQueueMeta, collected?: AutoQueueCollected) => {
     const step = meta.step.slice(0, 200);
     const error = meta.error ? meta.error.slice(0, 500) : null;
     setLiveStages((prev) => ({ ...prev, [draftId]: { ...meta, step, error } }));
-    await queueCall('stage', { draftId, state: meta.state, step, error }).catch(() => {});
+    await queueCall('stage', { draftId, state: meta.state, step, error, collected }).catch(() => {});
   }, []);
 
   /**
@@ -217,7 +217,11 @@ export function useAutoQueueRunner(opts: {
       };
 
       // 2/5 Wgrywanie zdjęć (tylko gdy szkic nie ma jeszcze zdjęć)
-      await setStage(draftId, { state: 'running', step: '2/5 Wgrywanie zdjęć…' });
+      const pln = product.price != null && product.currency === 'PLN';
+      await setStage(draftId, { state: 'running', step: '2/5 Wgrywanie zdjęć…' }, {
+        sourceData: { ...facts, images: product.images }, title: product.title.slice(0, 200),
+        purchaseGross: pln ? product.price : null, purchaseReadAt: pln ? product.readAt : null,
+      });
       if (product.images.length > 0) {
         const currentImgs = await queueCall<Ret<typeof draftImages>>('images', draftId).catch(() => ({ images: [] }));
         if (currentImgs.images.length === 0) {
@@ -238,7 +242,7 @@ export function useAutoQueueRunner(opts: {
       });
 
       // 4/5 Generowanie opisu i parametrów AI
-      await setStage(draftId, { state: 'running', step: '4/5 Generowanie opisu i parametrów AI…' });
+      await setStage(draftId, { state: 'running', step: '4/5 Generowanie opisu i parametrów AI…' }, { category: cat });
       const [offerRes, paramsRes] = await Promise.all([
         autoGenerateOffer({ facts, draftId, runtime: rt }),
         autoSuggestParameters({

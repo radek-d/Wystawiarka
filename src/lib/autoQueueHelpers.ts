@@ -31,6 +31,13 @@ export function parseBatchAmazonUrls(rawText: string): { valid: BatchAmazonUrl[]
   return { valid, invalid };
 }
 
+const isEmpty = (v: unknown) => v == null || v === '' || (Array.isArray(v) && v.length === 0);
+
+/** Uzupełnia tylko puste pola: to, co pracownik już wpisał w szkicu, ma pierwszeństwo przed danymi z automatu. */
+export function fillEmpty(current: Record<string, unknown>, collected: Record<string, unknown>): Record<string, unknown> {
+  return { ...current, ...Object.fromEntries(Object.entries(collected).filter(([k, v]) => isEmpty(current[k]) && !isEmpty(v))) };
+}
+
 /**
  * Aktualizuje lub usuwa parametr EAN/GTIN w tablicy parametrów szkicu, zachowując pozostałe parametry.
  * Pusty ciąg usuwa parametr EAN; niepoprawna długość lub cyfra kontrolna zwraca `{ ok: false, error }`.

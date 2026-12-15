@@ -9,13 +9,13 @@ const PAGE = 1000;
 const SYNC_LEASE_MS = 5 * 60_000;
 const activeSyncs = new Set<string>();
 
-type ListedOffer = { id: string; name: string; primaryImage?: { url?: string } | null; category?: { id: string }; sellingMode?: { price?: { amount: string } }; publication?: { status?: string } };
+type ListedOffer = { id: string; name: string; primaryImage?: { url?: string } | null; category?: { id: string }; sellingMode?: { price?: { amount: string } }; publication?: { status?: string; startedAt?: string | null } };
 type Listing = { offers: ListedOffer[]; totalCount: number };
 
 const toRow = (account: string, o: ListedOffer) => ({
   allegro_account_id: account, allegro_offer_id: o.id, title: o.name, status: o.publication?.status ?? null,
   price_gross: o.sellingMode?.price?.amount != null ? Number(o.sellingMode.price.amount) : null,
-  category_id: o.category?.id ?? null, image_url: o.primaryImage?.url ?? null, updated_at: new Date().toISOString(),
+  category_id: o.category?.id ?? null, image_url: o.primaryImage?.url ?? null, started_at: o.publication?.startedAt ?? null, updated_at: new Date().toISOString(),
 });
 
 async function upsertOffers(account: string, offers: ListedOffer[]) {

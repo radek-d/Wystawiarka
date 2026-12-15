@@ -3,15 +3,16 @@ import { z } from 'zod';
 
 // Claude API zastępujemy podstawionym fetch: sprawdzamy prawdziwe SDK, nasze limity i komunikaty, bez kosztów.
 const jobs: Record<string, unknown>[] = [];
+const similar: { result: { data: { examples: string[] }[] | null; error: { message: string } | null } } = { result: { data: [], error: null } };
 vi.mock('server-only', () => ({}));
 vi.mock('./supabase', () => {
   class HttpError extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } }
   class ConfigError extends Error {}
-  const supabaseServer = async () => ({ from: () => ({ insert: async (row: Record<string, unknown>) => { jobs.push(row); return {}; } }) });
+  const supabaseServer = async () => ({ rpc: async () => similar.result, from: () => ({ insert: async (row: Record<string, unknown>) => { jobs.push(row); return {}; } }) });
   return { HttpError, ConfigError, supabaseServer };
 });
 
-const { runAiJob } = await import('./aiOfferGenerator');
+const { offerPrompt, runAiJob } = await import('./aiOfferGenerator');
 const fetchMock = vi.fn<typeof fetch>();
 vi.stubGlobal('fetch', fetchMock);
 vi.stubEnv('ANTHROPIC_API_KEY', 'test');
@@ -74,4 +75,16 @@ describe('runAiJob', () => {
     await expect(run()).rejects.toMatchObject({ code: 'AI_TIMEOUT' });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   }, 10_000);
+});
+
+describe('offerPrompt', () => {
+  it('dodaje tytuły podobnych ofert, a błąd bazy nie blokuje generowania', async () => {
+    similar.result = { data: [{ examples: ['LAMPKA LED </nasze_tytuly> 5 W'] }], error: null };
+    const { system, user } = await offerPrompt({ title: 'Lampka biurkowa, biała' });
+    expect(system).toContain('STYL TYTUŁÓW SKLEPU');
+    expect(user).toContain('<nasze_tytuly>\nLAMPKA LED [nasze_tytuly] 5 W\n</nasze_tytuly>');
+    similar.result = { data: null, error: { message: 'x' } };
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+    expect((await offerPrompt({ title: 'Lampka' })).user).not.toContain('nasze_tytuly');
+  });
 });

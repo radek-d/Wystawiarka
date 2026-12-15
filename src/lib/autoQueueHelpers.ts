@@ -70,3 +70,9 @@ export function applyEanToParameters(
 
   return { ok: true, parameters: mirrorEanToModelFields([...rest, { id: eanId, values: [ean], origin: 'user' }], defs, ean, prevEan), ean };
 }
+
+/** Frazy do szukania kategorii: cały tytuł i jego pierwsze trzy człony (długi tytuł z Amazon często nie pasuje w całości). */
+export function titlePhrases(title: string): string[] {
+  const parts = title.split(/[,;|()–—]|\s-\s/).map((p) => p.trim()).filter((p) => p.length >= 3).slice(0, 3);
+  return [...new Set([title.trim(), ...parts])];
+}

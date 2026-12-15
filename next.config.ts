@@ -31,6 +31,7 @@ const nextConfig: NextConfig = {
   },
   async headers() {
     return [
+      { source: "/install.ps1", headers: [{ key: "Content-Type", value: "text/plain; charset=utf-8" }] },
       {
         source: "/(.*)",
         headers: [

@@ -3,14 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
+    "dev": "node tools/build-downloads.mjs && next dev",
+    "build": "node tools/build-downloads.mjs && next build",
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "chatgpt-helper": "node tools/chatgpt-helper/helper.ts",
-    "build:kit": "node tools/build-kit.mjs"
+    "chatgpt-helper": "node tools/chatgpt-helper/helper.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.19.0",

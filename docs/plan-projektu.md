@@ -221,6 +221,7 @@ Raport z każdego etapu zawiera: wyniki testów, uwagi z przeglądów bezpiecze�
 | D11 | EAN nie wskazuje kategorii (15.12.2026). Kategoria wynika z tytułu, opisu i rodzaju produktu. | `eanCatalog.ts`, `draftChecks.ts`: konflikt EAN z katalogiem i braki wymaganych parametrów są sprawdzane przy zapisie szkicu i przed utworzeniem oferty. |
 | D12 | Oferty sortowane po sprzedaży z całego konta (15.12.2026). | `offers.sold_30d` z `GET /sale/offers?sort=-stock.sold` (ostatnie 30 dni), odświeżane co 6 godzin. |
 | D13 | Przerwana kolejka szkiców wznawia się sama, a alerty mają stan odczytu na osobę (15.12.2026). | Rezerwacja szkicu (`claim`) w `/api/drafts/queue`; tabela `alert_reads`. |
+| D14 | Agent na Mojej liście szuka produktów na amazon.pl po kategoriach (15.12.2026): domyślnie 10 na kategorię, ocena od 4,3, od 10 opinii, dostawa do 3 dni. Warianty znalezionego produktu spełniające te same warunki dostają własne szkice (do 20 na produkt). Warianty znalezionego produktu spełniające te same warunki dostają własne szkice (do 20 na produkt). Pracuje w oknie prywatnym bez konta Amazon, zatrzymuje się przy CAPTCHA i kończy na szkicu. Produkty markowe są dozwolone, w ofercie bez nazwy marki. EAN wpisuje człowiek, w przyszłości z puli własnych kodów. | `src/lib/amazonAgent.ts`, `saved/AgentPanel.tsx`, wtyczka 2.10. |
 
 Otwarte: stawka opłaty Smart (D3).
 

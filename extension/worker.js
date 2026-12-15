@@ -41,6 +41,65 @@ async function importProduct(raw) {
   }
 }
 
+// ---------- Agent szukający produktów ----------
+// Pracuje wyłącznie w osobnym oknie prywatnym, więc nie używa żadnego konta Amazon zalogowanego w przeglądarce.
+
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if ((message.type !== 'wystawiarka-agent-read' && message.type !== 'wystawiarka-agent-end') ||
+      sender.id !== chrome.runtime.id || sender.frameId !== 0 ||
+      !ALLOWED_PANEL_URL.test(sender.url || '')) return
+  enqueueImport(() => message.type === 'wystawiarka-agent-end' ? closeAgentWindow() : readForAgent(message.url))
+    .then(reply, error => reply({ error: error.message }))
+  return true
+})
+
+/** Tylko wyniki wyszukiwania i karty produktów z amazon.pl. */
+function agentUrl(raw) {
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:' || url.hostname !== 'www.amazon.pl') return null
+    return url.pathname === '/s' && url.searchParams.get('k') ? url.href : amazonLinks.strictPage(raw)
+  } catch { return null }
+}
+
+async function agentWindow() {
+  // Przeglądarka usypia ten skrypt, dlatego numer okna trzymamy w pamięci sesji, a nie w zmiennej.
+  const { agentWindowId } = await chrome.storage.session.get('agentWindowId')
+  const open = agentWindowId ? await chrome.windows.get(agentWindowId).catch(() => null) : null
+  if (open?.incognito) return open.id
+  const created = await chrome.windows.create({ url: 'about:blank', incognito: true, focused: false })
+  await chrome.storage.session.set({ agentWindowId: created.id })
+  return created.id
+}
+
+async function closeAgentWindow() {
+  const { agentWindowId } = await chrome.storage.session.get('agentWindowId')
+  if (agentWindowId) await chrome.windows.remove(agentWindowId).catch(() => {})
+  await chrome.storage.session.remove('agentWindowId')
+  return { ok: true }
+}
+
+async function readForAgent(raw) {
+  const url = agentUrl(raw)
+  if (!url) throw Error('Agent otwiera tylko wyniki wyszukiwania i karty produktów z amazon.pl.')
+  if (!(await chrome.extension.isAllowedIncognitoAccess())) return { incognitoOff: true }
+  const tab = await chrome.tabs.create({ url, windowId: await agentWindow(), active: false })
+  let last = null
+  try {
+    for (let attempt = 0; attempt < 35; attempt++) {
+      if (attempt) await new Promise(resolve => setTimeout(resolve, 650))
+      const page = await chrome.tabs.sendMessage(tab.id, { type: 'wystawiarka-read-agent' }, { frameId: 0 }).catch(() => null)
+      if (!page) continue
+      last = page
+      if (page.blocked || page.signedIn || page.product || page.results?.length) return page
+    }
+    if (last?.results) return last
+    throw Error('Amazon nie pokazał tej strony w oknie prywatnym.')
+  } finally {
+    await chrome.tabs.remove(tab.id).catch(() => {})
+  }
+}
+
 async function transformedImage(url, strength, mirror) {
   const response = await fetch(url, {credentials: "omit", signal: AbortSignal.timeout(30000)});
   if (!response.ok) throw new Error("Nie udało się pobrać zdjęcia do rozjaśnienia.");

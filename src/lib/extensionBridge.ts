@@ -50,6 +50,39 @@ export function pingExtension(timeoutMs = 1500): Promise<boolean> {
   });
 }
 
+/** Wersja wtyczki w tej przeglądarce. „0” to wersja sprzed 2.10.1, która jej nie podaje, a null to brak wtyczki. */
+export const installedVersion = (): string | null => (isExtensionReady() ? document.documentElement.dataset.wystawiarkaVersion ?? '0' : null);
+
+/** „2.9.2” jest starsze niż „2.10.0” (porównanie liczb, nie tekstu). */
+export function isOlderVersion(installed: string, current: string): boolean {
+  const [a, b] = [installed, current].map((v) => v.split('.').map(Number));
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0);
+  return false;
+}
+
+/** Czy wtyczka w tej przeglądarce ma już agenta (od wersji 2.10). */
+export const isAgentReady = () => typeof document !== 'undefined' && document.documentElement?.dataset?.wystawiarkaAgent === 'ready';
+
+/** Polecenie dla agenta we wtyczce: odczyt strony w oknie prywatnym albo zamknięcie tego okna. Zwraca surową odpowiedź. */
+export function agentRequest(op: 'read' | 'end', url?: string, timeoutMs = 45_000): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const id = makeRequestId();
+    const finish = (done: () => void) => {
+      clearTimeout(timer);
+      window.removeEventListener('message', onMessage);
+      done();
+    };
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== window || event.origin !== window.location.origin || event.data?.type !== 'wystawiarka-agent-response' || event.data?.id !== id) return;
+      const result = event.data.result;
+      finish(() => (result?.error ? reject(new Error(String(result.error))) : resolve(result)));
+    };
+    const timer = setTimeout(() => finish(() => reject(new Error('Wtyczka nie odpowiedziała na czas.'))), timeoutMs);
+    window.addEventListener('message', onMessage);
+    window.postMessage({ type: 'wystawiarka-agent-request', id, op, url }, window.location.origin);
+  });
+}
+
 function normalizePhotosField(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   return raw

@@ -7,6 +7,7 @@ import { allegro, AllegroError, categoryParameters, productsByGtin } from '@/lib
 import { autoMatchParameters, extractEanFromParams, isValidGtin, normalizeGtin, type ParamValue } from '@/lib/allegroParams';
 import { applyEanToParameters, canResume, fillEmpty, parseAutoQueue, parseBatchAmazonUrls, QUEUE_STALE_MS } from '@/lib/autoQueueHelpers';
 import { confirmPendingCreate, createOfferFromDraft } from '@/lib/offerPublisher';
+import { APPROVE_LIMIT } from '@/lib/status';
 import { DELIVERY_REFRESH_HOURS, recordDelivery } from '@/lib/deliverySync';
 import { draftChecks } from '@/lib/draftChecks';
 import { eanConflictText, findEanConflict, type CatalogProduct } from '@/lib/eanCatalog';
@@ -23,15 +24,12 @@ export type ItemResult = { id: string; ok: boolean; status?: string; offerId?: s
 const message = (e: unknown) =>
   e instanceof HttpError || e instanceof ConfigError ? e.message : e instanceof Error && /STALE|braki|przegląd|status|dostępu/.test(e.message) ? e.message.replace(/^STALE:\s*/, '') : 'Nieoczekiwany błąd';
 
-/** Szkice tworzone w jednym wywołaniu: każdy to do 16 zdjęć wysyłanych do Allegro, a akcja serwera ma ograniczony czas. */
-const BATCH_LIMIT = 10;
-
 export async function approveDrafts(raw: z.input<typeof Items>): Promise<ItemResult[]> {
   const items = Items.parse(raw);
   await requireSession();
   const sb = await supabaseServer();
   const out: ItemResult[] = [];
-  for (const it of items.slice(0, BATCH_LIMIT)) {
+  for (const it of items.slice(0, APPROVE_LIMIT)) {
     // RPC sprawdza dostęp do konta, kompletność, przegląd zdjęć i aktualność danych widzianych przy decyzji.
     const { error } = await sb.rpc('approve_draft', { p_draft: it.id, p_expected_updated_at: it.updatedAt, p_price: it.price });
     if (error) { out.push({ id: it.id, ok: false, error: message(new Error(error.message)) }); continue; }
@@ -42,8 +40,8 @@ export async function approveDrafts(raw: z.input<typeof Items>): Promise<ItemRes
       out.push({ id: it.id, ok: false, status: 'APPROVED', error: `Zaakceptowano, ale nie utworzono oferty: ${message(e)}` });
     }
   }
-  for (const it of items.slice(BATCH_LIMIT)) {
-    out.push({ id: it.id, ok: false, error: `Nie zaakceptowano: najwyżej ${BATCH_LIMIT} szkiców naraz — zaznacz ten szkic w kolejnej partii.` });
+  for (const it of items.slice(APPROVE_LIMIT)) {
+    out.push({ id: it.id, ok: false, error: `Nie zaakceptowano: najwyżej ${APPROVE_LIMIT} szkiców naraz — zaznacz ten szkic w kolejnej partii.` });
   }
   revalidatePath('/drafts');
   return out;
@@ -51,12 +49,20 @@ export async function approveDrafts(raw: z.input<typeof Items>): Promise<ItemRes
 
 const Reason = z.enum(['images', 'category', 'parameters', 'price', 'content', 'other']);
 
-export async function returnForFix(id: string, reason: z.infer<typeof Reason>): Promise<{ ok: boolean; error?: string }> {
+/** Zaznaczone szkice w jednym wywołaniu; każdy ma osobny wynik, więc błąd jednego nie zatrzymuje pozostałych. */
+const DraftIds = z.array(z.uuid()).min(1).max(200);
+
+export async function returnForFix(ids: string[], reason: z.infer<typeof Reason>): Promise<ItemResult[]> {
   await requireSession();
+  const p_reason = Reason.parse(reason);
   const sb = await supabaseServer();
-  const { error } = await sb.rpc('return_draft_for_fix', { p_draft: z.uuid().parse(id), p_reason: Reason.parse(reason) });
+  const out: ItemResult[] = [];
+  for (const id of DraftIds.parse(ids)) {
+    const { error } = await sb.rpc('return_draft_for_fix', { p_draft: id, p_reason });
+    out.push(error ? { id, ok: false, error: message(new Error(error.message)) } : { id, ok: true });
+  }
   revalidatePath('/drafts');
-  return error ? { ok: false, error: message(new Error(error.message)) } : { ok: true };
+  return out;
 }
 
 /** Ponowienie lub sprawdzenie operacji w Allegro (zachowuje identyfikator i zakres zatwierdzonej operacji). */
@@ -76,8 +82,22 @@ export async function checkAllegroState(id: string): Promise<ItemResult> {
 
 const STORAGE_PATH_RE = /^[0-9a-f-]+\/[0-9a-f-]+\/[0-9a-f-]+\.jpg$/i;
 
+export async function deleteDrafts(ids: string[]): Promise<ItemResult[]> {
+  await requireSession();
+  const out: ItemResult[] = [];
+  for (const id of DraftIds.parse(ids)) {
+    try {
+      out.push({ id, ...(await deleteDraft(id)) });
+    } catch (e) {
+      out.push({ id, ok: false, error: message(e) });
+    }
+  }
+  revalidatePath('/drafts');
+  return out;
+}
+
 /** Usunięcie szkicu bez oferty w Allegro. Kto może, rozstrzyga RLS (autor albo szefostwo); zdjęcia znikają z magazynu. */
-export async function deleteDraft(id: string): Promise<{ ok: boolean; error?: string }> {
+async function deleteDraft(id: string): Promise<{ ok: boolean; error?: string }> {
   const session = await requireSession();
   const draftId = z.uuid().parse(id);
   const sb = await supabaseServer();
@@ -93,7 +113,6 @@ export async function deleteDraft(id: string): Promise<{ ok: boolean; error?: st
   }
   const validPaths = [...new Set((imgs ?? []).flatMap((i) => [i.storage_path, i.original_path]).filter((p): p is string => !!p && STORAGE_PATH_RE.test(p)))];
   if (validPaths.length) await sb.storage.from('product-images').remove(validPaths);
-  revalidatePath('/drafts');
   return { ok: true };
 }
 

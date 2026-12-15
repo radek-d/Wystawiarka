@@ -54,7 +54,8 @@ export type AutoQueueRunner = {
   remainingCount: number;
   /** Szkice z przerwanej kolejki, które czekają na wznowienie. */
   waitingCount: number;
-  enqueueUrls: (rawText: string) => Promise<{ ok: boolean; created: number; skipped: number }>;
+  /** `products`: karty odczytane już przez agenta (klucz to link). Takie szkice nie otwierają karty ponownie i nie szukają wariantów. */
+  enqueueUrls: (rawText: string, products?: Map<string, ExtensionAmazonPayload>) => Promise<{ ok: boolean; created: number; skipped: number }>;
   retryDraft: (draftId: string, url: string) => Promise<void>;
   stopQueue: () => void;
 };
@@ -410,7 +411,7 @@ export function useAutoQueueRunner(opts: {
     }
   }, [runDraftPipeline]);
 
-  const enqueueUrls = useCallback(async (rawText: string) => {
+  const enqueueUrls = useCallback(async (rawText: string, products?: Map<string, ExtensionAmazonPayload>) => {
     const parsed = parseBatchAmazonUrls(rawText);
     if (parsed.valid.length === 0) {
       toast.error('Nie znaleziono poprawnych linków produktów Amazon (wymagany ASIN).');
@@ -419,6 +420,7 @@ export function useAutoQueueRunner(opts: {
     const res = await queueCall<Ret<typeof createQueuedDrafts>>('create', {
       accountId: opts.accountId,
       urls: parsed.valid.map((v) => v.url),
+      skipExisting: !!products,
     });
     if (!res.ok) {
       toast.error(res.error);
@@ -426,7 +428,7 @@ export function useAutoQueueRunner(opts: {
     }
     const skippedTotal = parsed.invalid.length + res.skipped.length;
     if (skippedTotal > 0) {
-      toast.warning(`Dodano ${res.items.length} linków; pominięto ${skippedTotal} (nieprawidłowe lub ponad limit 30).`);
+      toast.warning(`Dodano ${res.items.length} linków; pominięto ${skippedTotal} (${products ? 'mają już szkic' : 'nieprawidłowe lub ponad limit 30'}).`);
     } else {
       toast.success(`Dodano ${res.items.length} ${res.items.length === 1 ? 'link' : 'linków'} do kolejki.`);
     }
@@ -436,7 +438,7 @@ export function useAutoQueueRunner(opts: {
         ...prev,
         [it.draftId]: { state: 'queued', step: 'Oczekuje w kolejce' },
       }));
-      queueRef.current.push({ draftId: it.draftId, url: it.url });
+      queueRef.current.push({ draftId: it.draftId, url: it.url, ...(products && { extensionProduct: products.get(it.url), variant: true }) });
       seenAsinsRef.current.add(it.asin);
     }
     setRemainingCount(queueRef.current.length);

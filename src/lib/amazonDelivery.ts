@@ -31,6 +31,12 @@ export function parseDeliveryDate(text: string | null | undefined, readAt: strin
   return new Date(Date.UTC(ry, rm - 1, rd + offset)).toISOString().slice(0, 10);
 }
 
+/** Najpóźniejsza data dostawy z tekstu amazon.pl („13 – 16 grudnia” to 16 grudnia) albo null. */
+export function latestDeliveryDate(text: string | null | undefined, readAt: string): string | null {
+  const withoutStart = (text ?? '').replace(/\d{1,2}\s*[-–—]\s*(?=\d{1,2}\s*\p{L})/gu, '');
+  return withoutStart.split(/[-–—]/).map((part) => parseDeliveryDate(part, readAt)).filter((d) => d !== null).sort().at(-1) ?? null;
+}
+
 /** Różnica w dniach między dwiema datami RRRR-MM-DD. */
 export const daysBetween = (a: string, b: string) => Math.round(Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000);
 

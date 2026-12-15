@@ -1,6 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
 
+/** Pliki instalacyjne bez danych firmy. Instalator w PowerShellu pobiera je bez logowania. */
+const DOWNLOADS = ['/install.ps1', '/wystawiarka-pomocnik.zip', '/wystawiarka-wtyczka.zip'];
+
 // Odświeża sesję Supabase i kieruje niezalogowanych na /login. Uprawnienia sprawdza serwer i RLS.
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
@@ -21,7 +24,7 @@ export async function proxy(request: NextRequest) {
   );
   const { data } = await supabase.auth.getClaims();
   const path = request.nextUrl.pathname;
-  const isPublic = path.startsWith('/login') || path.startsWith('/auth') || path.startsWith('/api/');
+  const isPublic = DOWNLOADS.includes(path) || path.startsWith('/login') || path.startsWith('/auth') || path.startsWith('/api/');
   if (!data?.claims && !isPublic) {
     const url = request.nextUrl.clone();
     url.pathname = '/login';

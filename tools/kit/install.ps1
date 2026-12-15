@@ -1,9 +1,9 @@
 # Instalator pomocnika Wystawiarki jednym poleceniem (Windows 10/11):
-#   irm https://raw.githubusercontent.com/__REPO__/main/install.ps1 | iex
-# Pobiera paczkę z GitHuba, instaluje Node.js, tworzy skróty (pulpit i autostart) i uruchamia pomocnika.
+#   irm https://wystawiarka.vercel.app/install.ps1 | iex
+# Pobiera paczkę ze strony Wystawiarki, instaluje Node.js, tworzy skróty (pulpit i autostart) i uruchamia pomocnika.
 # Ponowne uruchomienie = aktualizacja.
 $ErrorActionPreference = 'Stop'
-$repo = '__REPO__'
+$site = 'https://wystawiarka.vercel.app'
 $dir = Join-Path $env:USERPROFILE 'Wystawiarka-pomocnik'
 
 Write-Host 'Wystawiarka - instalacja pomocnika' -ForegroundColor Cyan
@@ -12,14 +12,14 @@ Write-Host 'Wystawiarka - instalacja pomocnika' -ForegroundColor Cyan
 $tmp = Join-Path $env:TEMP ('wystawiarka-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $tmp | Out-Null
 $zip = Join-Path $tmp 'paczka.zip'
-Write-Host 'Pobieram paczke z GitHuba...'
-Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$repo/archive/refs/heads/main.zip" -OutFile $zip
-Expand-Archive -Path $zip -DestinationPath $tmp
-$src = Get-ChildItem -Path $tmp -Directory | Select-Object -First 1
+Write-Host 'Pobieram paczke...'
+Invoke-WebRequest -UseBasicParsing -Uri "$site/wystawiarka-pomocnik.zip" -OutFile $zip
+$src = Join-Path $tmp 'paczka'
+Expand-Archive -Path $zip -DestinationPath $src
 # Zatrzymaj działającego pomocnika, żeby można było podmienić jego plik.
 Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*pomocnik\helper.mjs*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
-Copy-Item -Path (Join-Path $src.FullName '*') -Destination $dir -Recurse -Force
+Copy-Item -Path (Join-Path $src '*') -Destination $dir -Recurse -Force
 Remove-Item -Path $tmp -Recurse -Force
 Get-ChildItem -Path $dir -Recurse -File | Unblock-File
 Write-Host "Pliki: $dir"
@@ -54,4 +54,4 @@ Write-Host 'Zostaly 2 kroki (jednorazowo):'
 Write-Host '  1. Wtyczka: w chrome://extensions albo opera://extensions wlacz Tryb dewelopera,'
 Write-Host "     kliknij 'Zaladuj rozpakowane' i wybierz otwarty folder: $dir\extension"
 Write-Host '  2. Wystawiarka: Ustawienia -> Generowanie ofert -> Polacz konto ChatGPT.'
-Start-Process 'https://wystawiarka.vercel.app/settings/ai'
+Start-Process "$site/settings/ai"

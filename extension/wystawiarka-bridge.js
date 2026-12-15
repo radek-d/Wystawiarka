@@ -20,6 +20,19 @@ if (document.querySelector('meta[name="wystawiarka-panel"], meta[name="mikiselle
       return
     }
 
+    if (event.data.type === 'wystawiarka-agent-request') {
+      const { id, op, url } = event.data
+      if (typeof id !== 'string' || (op !== 'read' && op !== 'end')) return
+      let result
+      try {
+        result = await chrome.runtime.sendMessage({ type: op === 'end' ? 'wystawiarka-agent-end' : 'wystawiarka-agent-read', url })
+      } catch {
+        result = { error: 'Wtyczka Galeria Amazon jest niedostępna. Przeładuj ją w przeglądarce (Chrome / Opera GX) i odśwież panel.' }
+      }
+      window.postMessage({ type: 'wystawiarka-agent-response', id, result }, location.origin)
+      return
+    }
+
     if (event.data.type === 'mikiseller-amazon-request') {
       const { id, url } = event.data
       if (typeof id !== 'string' || typeof url !== 'string') return
@@ -33,7 +46,10 @@ if (document.querySelector('meta[name="wystawiarka-panel"], meta[name="mikiselle
     }
   })
 
+  // Strona porównuje tę wersję ze swoją i prosi o aktualizację starszej wtyczki.
+  document.documentElement.dataset.wystawiarkaVersion = chrome.runtime.getManifest().version
   document.documentElement.dataset.wystawiarkaExtension = 'ready'
+  document.documentElement.dataset.wystawiarkaAgent = 'ready'
   window.dispatchEvent(new CustomEvent('wystawiarka-extension-ready'))
   document.documentElement.dataset.mikisellerAmazonBridge = 'ready'
 }

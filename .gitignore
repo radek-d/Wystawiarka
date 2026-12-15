@@ -10,6 +10,9 @@ out/
 Thumbs.db
 supabase/.temp/
 coverage/
+# budowane przez tools/build-downloads.mjs
+public/*.zip
+public/install.ps1
 playwright-report/
 test-results/
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.

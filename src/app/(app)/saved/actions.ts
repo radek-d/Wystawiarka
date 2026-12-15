@@ -27,6 +27,26 @@ export async function addProducts(text: string): Promise<{ ok: true; added: { id
   }
 }
 
+const KnownInput = z.object({ accountId: z.uuid(), asins: z.array(z.string().regex(/^[A-Z0-9]{10}$/)).min(1).max(100) });
+
+/** Które produkty agent ma pominąć: są na liście użytkownika albo mają szkic lub ofertę na wybranym koncie. */
+export async function knownAsins(input: z.input<typeof KnownInput>): Promise<string[]> {
+  const { accountId, asins } = KnownInput.parse(input);
+  await requireSession({ accountId });
+  const sb = await supabaseServer();
+  const [saved, drafts, offers] = await Promise.all([
+    sb.from('saved_products').select('asin').eq('marketplace', 'amazon.pl').in('asin', asins),
+    sb.from('drafts').select('amazon_url').eq('allegro_account_id', accountId).in('amazon_url', asins.map((a) => `https://www.amazon.pl/dp/${a}`)),
+    sb.from('offers').select('amazon_sources!inner(asin)').eq('allegro_account_id', accountId).in('amazon_sources.asin', asins).limit(1000),
+  ]);
+  if (saved.error || drafts.error || offers.error) throw new HttpError(500, 'Nie udało się sprawdzić, które produkty już masz');
+  return [...new Set([
+    ...saved.data.map((r) => r.asin as string),
+    ...drafts.data.map((r) => String(r.amazon_url).slice(-10)),
+    ...(offers.data as unknown as { amazon_sources: { asin: string } }[]).map((r) => r.amazon_sources.asin),
+  ])];
+}
+
 /** Nazwa i cena z karty Amazon odczytanej przez wtyczkę. Nazwę zapisujemy także wtedy, gdy karta nie pokazuje ceny w zł. */
 export async function saveRead(id: string, product: unknown): Promise<string | null> {
   try {

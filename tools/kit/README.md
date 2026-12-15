@@ -18,7 +18,7 @@ Paczka do pracy z [Wystawiarką](https://wystawiarka.vercel.app) na komputerze z
 2. Wklej poniższe polecenie i naciśnij Enter:
 
    ```powershell
-   irm https://raw.githubusercontent.com/__REPO__/main/install.ps1 | iex
+   irm https://wystawiarka.vercel.app/install.ps1 | iex
    ```
 
 Instalator sam:
@@ -35,14 +35,14 @@ Aktualizacja to ponowne wklejenie tego samego polecenia.
 
 ## Sama wtyczka (bez pomocnika ChatGPT)
 
-Pobierz [wystawiarka-wtyczka.zip](https://github.com/__REPO__/releases/latest/download/wystawiarka-wtyczka.zip), rozpakuj do stałego folderu i załaduj go jak w kroku 2 poniżej (folder z plikiem `manifest.json`).
+Pobierz [wystawiarka-wtyczka.zip](https://wystawiarka.vercel.app/wystawiarka-wtyczka.zip), rozpakuj do stałego folderu i załaduj go jak w kroku 2 poniżej (folder z plikiem `manifest.json`).
 
 Poniżej jest instalacja ręczna, na wypadek gdyby polecenie nie zadziałało.
 
-## 1. Pobierz paczkę z GitHuba
+## 1. Pobierz paczkę
 
-1. Otwórz stronę tego repozytorium na GitHubie.
-2. Kliknij zielony przycisk **Code**, a potem **Download ZIP**.
+1. W Wystawiarce wejdź w **Generowanie ofert → Instalacja**.
+2. Kliknij **Pobierz pomocnika i wtyczkę (ZIP)**.
 3. Otwórz pobrany plik ZIP i kliknij **Wyodrębnij wszystkie**. Wybierz stały folder, na przykład `Dokumenty\Wystawiarka-pomocnik`.
 4. Nie usuwaj ani nie przenoś tego folderu po instalacji. Przeglądarka i pomocnik korzystają z plików w tym miejscu.
 
@@ -89,7 +89,7 @@ Limit dla Wystawiarki możesz ustawić w ChatGPT, w **Settings → Usage**.
 
 ## Aktualizacja
 
-1. Pobierz paczkę ponownie: **Code → Download ZIP**.
+1. Pobierz paczkę ponownie ze strony Wystawiarki.
 2. Wyodrębnij ją w to samo miejsce, zastępując stare pliki.
 3. W `chrome://extensions` albo `opera://extensions` kliknij ikonę odświeżenia przy wtyczce Galeria Amazon.
 

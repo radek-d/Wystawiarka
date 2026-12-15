@@ -24,3 +24,6 @@ export const TONE_CLASS: Record<Tone, string> = {
 };
 
 export const ROLE_LABEL = { manager: 'Szefostwo', admin: 'Administrator', employee: 'Pracownica' } as const;
+
+/** Tyle szkiców można zaakceptować naraz: każdy to do 16 zdjęć wysyłanych do Allegro, a akcja serwera ma ograniczony czas. */
+export const APPROVE_LIMIT = 10;

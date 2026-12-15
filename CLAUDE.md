@@ -195,7 +195,7 @@ W nowym szkicu zweryfikuj kategorię i parametry, wczytaj ustawienia i szablon k
 
 ## 6. Wyszukiwanie nisz i zapisane produkty
 
-**Decyzja Tomka z 15 grudnia 2026 r.:** wyszukiwarka nisz i podsumowania nisz z AI są usunięte i nie należy ich budować. Wymagania poniżej oraz wzmianki o niszach w innych sekcjach dotyczą dawnego zakresu. Obowiązuje **Moja lista** (`/saved`): pracownik wkleja linki amazon.pl, zaznacza produkty i przyciskiem **Generuj oferty** wysyła je do automatycznej kolejki szkiców na wybranym koncie. Produkt, który ma już szkic na tym koncie, nie dostaje drugiego. Lista jest prywatna (RLS).
+**Decyzja Tomka z 15 grudnia 2026 r.:** wyszukiwarka nisz i podsumowania nisz z AI są usunięte i nie należy ich budować. Wymagania poniżej oraz wzmianki o niszach w innych sekcjach dotyczą dawnego zakresu. Obowiązuje **Moja lista** (`/saved`): pracownik wkleja linki amazon.pl, zaznacza produkty i przyciskiem **Generuj oferty** wysyła je do automatycznej kolejki szkiców na wybranym koncie. Produkt, który ma już szkic na tym koncie, nie dostaje drugiego. Lista jest prywatna (RLS). Na tej samej stronie działa **agent**, który sam szuka produktów w podanych kategoriach amazon.pl (zasady: D14 w docs/plan-projektu.md).
 
 ### Wyszukiwarka nisz
 

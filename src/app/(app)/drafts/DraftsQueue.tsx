@@ -6,10 +6,10 @@ import { ChevronDown, ChevronUp, Loader2, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { ConfirmDialog, DraftStatus, EmptyState, Pill } from '@/components/common';
-import { DRAFT_STATUS } from '@/lib/status';
+import { APPROVE_LIMIT, DRAFT_STATUS } from '@/lib/status';
 import { formatPct, formatPLN } from '@/lib/pricingCalculator';
 import { safeHttpsUrl } from '@/lib/safeUrl';
-import { approveDrafts, checkAllegroState, deleteDraft, returnForFix, type ItemResult } from './actions';
+import { approveDrafts, checkAllegroState, deleteDrafts, returnForFix, type ItemResult } from './actions';
 import type { AutoQueueMeta } from '@/lib/autoQueueHelpers';
 import { AutoQueuePanel, useAutoQueueRunner } from './AutoQueuePanel';
 import { QuickReviewCard } from './QuickReviewCard';
@@ -55,6 +55,21 @@ const REASONS = { images: 'Zdjęcia', category: 'Kategoria', parameters: 'Parame
 
 const QUICK_REVIEW_STATUSES = new Set(['PENDING_APPROVAL', 'DRAFT', 'NEEDS_FIX', 'ERROR']);
 
+const many = (rows: QueueRow[] | null) => (rows?.length ?? 0) > 1;
+
+/** Szkice objęte działaniem, z linkiem Amazon tam, gdzie brak tytułu, żeby dało się je odróżnić. */
+function DraftNames({ rows }: { rows: QueueRow[] | null }) {
+  return (
+    <ul className="max-h-64 space-y-1 overflow-y-auto">
+      {rows?.map((r) => (
+        <li key={r.id} className="rounded border p-2 break-words">
+          {r.title || `Szkic bez tytułu${r.amazonUrl ? ` · ${r.amazonUrl}` : ''}`}{r.offerId && ` · oferta ${r.offerId}`}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function DraftsQueue({
   rows,
   account,
@@ -73,8 +88,8 @@ export function DraftsQueue({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [approving, setApproving] = useState<QueueRow[] | null>(null);
-  const [returning, setReturning] = useState<QueueRow | null>(null);
-  const [deleting, setDeleting] = useState<QueueRow | null>(null);
+  const [returning, setReturning] = useState<QueueRow[] | null>(null);
+  const [deleting, setDeleting] = useState<QueueRow[] | null>(null);
   const [reason, setReason] = useState<keyof typeof REASONS>('images');
   const [results, setResults] = useState<Record<string, ItemResult>>({});
   const [pending, start] = useTransition();
@@ -87,7 +102,28 @@ export function DraftsQueue({
     return t.statuses ? rows.filter((r) => (t.statuses as readonly string[]).includes(r.status)) : rows;
   }, [rows, tab]);
   const ready = (r: QueueRow) => r.status === 'PENDING_APPROVAL' && r.missing.length === 0;
-  const chosen = rows.filter((r) => selected.has(r.id) && ready(r));
+  const canRetryAuto = (r: QueueRow) => {
+    const aq = runner.liveStages[r.id] ?? r.autoQueue;
+    return !!safeHttpsUrl(r.amazonUrl) && !!aq && (aq.state === 'error' || (aq.state !== 'ready' && !runner.liveStages[r.id])) && !runner.activeIds.includes(r.id);
+  };
+  // Działania obejmują tylko zaznaczone szkice widoczne w tej zakładce; każde bierze z nich te, których dotyczy.
+  const chosen = visible.filter((r) => selected.has(r.id));
+  const toApprove = chosen.filter(ready);
+  const toReturn = chosen.filter((r) => r.status === 'PENDING_APPROVAL');
+  const toRetry = chosen.filter(canRetryAuto);
+  const toDelete = chosen.filter((r) => r.canDelete && !runner.activeIds.includes(r.id));
+
+  /** Wynik działania na wielu szkicach: błędy przy pozycjach, które zostają zaznaczone. Przy jednym szkicu błąd zostaje w oknie. */
+  const finish = (out: ItemResult[], done: string): string | null => {
+    const failed = out.filter((x) => !x.ok);
+    if (out.length === 1 && failed.length) return failed[0].error ?? 'Nie udało się wykonać działania';
+    setResults((p) => ({ ...Object.fromEntries(Object.entries(p).filter(([id]) => !out.some((x) => x.id === id))), ...Object.fromEntries(failed.map((x) => [x.id, x])) }));
+    setSelected(new Set(failed.map((x) => x.id)));
+    if (failed.length < out.length) toast.success(`${done}: ${out.length - failed.length}`);
+    if (failed.length) toast.error(`Nie udało się: ${failed.length}. Powód jest przy każdym szkicu.`);
+    router.refresh();
+    return null;
+  };
 
   const toggle = (id: string) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const toggleExpand = (id: string) => setExpanded((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -102,7 +138,7 @@ export function DraftsQueue({
             {TABS.map((t) => {
               const count = t.statuses ? rows.filter((r) => (t.statuses as readonly string[]).includes(r.status)).length : rows.length;
               return (
-                <button key={t.key} role="tab" aria-selected={tab === t.key} onClick={() => setTab(t.key)}
+                <button key={t.key} role="tab" aria-selected={tab === t.key} onClick={() => { setTab(t.key); setSelected(new Set()); }}
                   className={`rounded-lg border px-3 py-1.5 text-sm ${tab === t.key ? 'border-primary bg-primary text-primary-foreground' : 'bg-background hover:bg-muted'}`}>
                   {t.label} ({count})
                 </button>
@@ -111,9 +147,35 @@ export function DraftsQueue({
           </div>
           <div className="ml-auto flex flex-wrap gap-2">
             <Link href="/lister" className={buttonVariants({ variant: 'outline' })}>Nowa oferta</Link>
-            <Button disabled={chosen.length === 0} onClick={() => setApproving(chosen)}>Akceptuj zaznaczone ({chosen.length})</Button>
           </div>
         </div>
+
+        {visible.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-background p-3">
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" className="size-4" checked={chosen.length === visible.length}
+                ref={(el) => { if (el) el.indeterminate = chosen.length > 0 && chosen.length < visible.length; }}
+                onChange={() => setSelected(chosen.length === visible.length ? new Set() : new Set(visible.map((r) => r.id)))} />
+              Zaznacz wszystkie widoczne ({visible.length})
+            </label>
+            {chosen.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+                <span className="text-sm text-muted-foreground">Zaznaczono: {chosen.length}</span>
+                <Button size="sm" disabled={!toApprove.length} title={toApprove.length ? undefined : 'Żaden zaznaczony szkic nie jest gotowy do akceptacji'} onClick={() => setApproving(toApprove.slice(0, APPROVE_LIMIT))}>
+                  {toApprove.length > APPROVE_LIMIT ? `Akceptuj pierwsze ${APPROVE_LIMIT} z ${toApprove.length}` : `Akceptuj (${toApprove.length})`}
+                </Button>
+                {toReturn.length > 0 && <Button size="sm" variant="outline" onClick={() => setReturning(toReturn)}>Do poprawy ({toReturn.length})</Button>}
+                {toRetry.length > 0 && (
+                  <Button size="sm" variant="outline" onClick={() => {
+                    for (const r of toRetry) void runner.retryDraft(r.id, safeHttpsUrl(r.amazonUrl)!);
+                    setSelected(new Set());
+                  }}><RotateCcw className="mr-1 size-3.5" /> Ponów automat ({toRetry.length})</Button>
+                )}
+                {toDelete.length > 0 && <Button size="sm" variant="ghost" className="text-bad" onClick={() => setDeleting(toDelete)}>Usuń ({toDelete.length})</Button>}
+              </div>
+            )}
+          </div>
+        )}
 
         {visible.length === 0 ? <EmptyState title="Brak szkiców w tym widoku" /> : (
           <ul className="space-y-2">
@@ -123,15 +185,12 @@ export function DraftsQueue({
               const aq = runner.liveStages[r.id] ?? r.autoQueue;
               const isQuickReviewable = QUICK_REVIEW_STATUSES.has(r.status);
               const isExpanded = isQuickReviewable && expanded.has(r.id);
-              const canRetryAuto = !!amazonHref && !!aq && (aq.state === 'error' || (aq.state !== 'ready' && !runner.liveStages[r.id])) && !runner.activeIds.includes(r.id);
 
               return (
                 <li key={r.id} id={`draft-${r.id}`} className="scroll-mt-4 rounded-xl border bg-background p-3">
                   <div className="flex flex-wrap items-start gap-3">
-                    {r.status === 'PENDING_APPROVAL' && (
-                      <input type="checkbox" className="mt-1 size-4" aria-label={`Zaznacz ${r.title ?? 'szkic'}`} disabled={!ready(r)}
-                        checked={selected.has(r.id)} onChange={() => toggle(r.id)} />
-                    )}
+                    <input type="checkbox" className="mt-1 size-4" aria-label={`Zaznacz ${r.title || 'szkic bez tytułu'}`}
+                      checked={selected.has(r.id)} onChange={() => toggle(r.id)} />
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <Link href={`/lister?draft=${r.id}`} className="font-medium hover:underline">{r.title || 'Szkic bez tytułu'}</Link>
@@ -181,7 +240,7 @@ export function DraftsQueue({
                           {isExpanded ? <ChevronUp className="ml-1 size-3.5" /> : <ChevronDown className="ml-1 size-3.5" />}
                         </Button>
                       )}
-                      {canRetryAuto && (
+                      {amazonHref && canRetryAuto(r) && (
                         <Button
                           size="sm"
                           variant="outline"
@@ -193,7 +252,7 @@ export function DraftsQueue({
                       {r.status === 'PENDING_APPROVAL' && (
                         <>
                           <Button size="sm" disabled={!ready(r)} onClick={() => setApproving([r])}>Akceptuj</Button>
-                          <Button size="sm" variant="outline" onClick={() => setReturning(r)}>Do poprawy</Button>
+                          <Button size="sm" variant="outline" onClick={() => setReturning([r])}>Do poprawy</Button>
                         </>
                       )}
                       {['APPROVED', 'CREATING', 'UNCERTAIN'].includes(r.status) && (
@@ -207,7 +266,7 @@ export function DraftsQueue({
                       {['DRAFT', 'NEEDS_FIX', 'ERROR'].includes(r.status) && (
                         <Link href={`/lister?draft=${r.id}`} className={buttonVariants({ size: 'sm', variant: 'outline' })}>Otwórz</Link>
                       )}
-                      {r.canDelete && <Button size="sm" variant="ghost" className="text-bad" onClick={() => setDeleting(r)}>Usuń</Button>}
+                      {r.canDelete && <Button size="sm" variant="ghost" className="text-bad" onClick={() => setDeleting([r])}>Usuń</Button>}
                     </div>
                   </div>
 
@@ -248,14 +307,15 @@ export function DraftsQueue({
       </div>
 
       <ConfirmDialog open={!!approving} onOpenChange={(o) => !o && setApproving(null)}
-        title={approving && approving.length > 1 ? `Akceptacja ${approving.length} szkiców` : 'Akceptacja szkicu'}
+        title={approving && approving.length > 1 ? `Akceptacja szkiców (${approving.length})` : 'Akceptacja szkicu'}
         description={`Po akceptacji oferty zostaną utworzone w Allegro na koncie ${account.name} jako nieaktywne. Aktywacja to osobna decyzja.`}
         confirmLabel={`Akceptuj i utwórz na koncie ${account.name}`}
         onConfirm={async () => {
           const list = approving ?? [];
           const out = await approveDrafts(list.map((r) => ({ id: r.id, updatedAt: r.updatedAt, price: r.price! })));
           setResults((p) => ({ ...p, ...Object.fromEntries(out.map((x) => [x.id, x])) }));
-          setSelected(new Set());
+          // Szkice ponad limit jednej partii zostają zaznaczone na następną.
+          setSelected((s) => new Set([...s].filter((id) => !list.some((r) => r.id === id))));
           const ok = out.filter((x) => x.ok).length;
           if (ok) toast.success(`Zaakceptowano ${ok} z ${out.length}`);
           // Po wystawieniu jednego szkicu z szybkiej weryfikacji od razu otwieramy następny gotowy do sprawdzenia.
@@ -282,26 +342,17 @@ export function DraftsQueue({
         </ul>
       </ConfirmDialog>
 
-      <ConfirmDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)} title="Usunąć szkic?"
-        description={`${deleting?.title || 'Szkic bez tytułu'} · konto ${account.name}. Szkic i jego zdjęcia zostaną usunięte na stałe, bez możliwości przywrócenia.${deleting?.offerId ? ` Najpierw sprawdzimy w Allegro, że oferty ${deleting.offerId} już nie ma — oferty w Allegro nie usuwamy.` : ""}`}
-        confirmLabel="Usuń szkic" destructive
-        onConfirm={async () => {
-          const r = await deleteDraft(deleting!.id);
-          if (!r.ok) return r.error ?? 'Nie udało się usunąć szkicu';
-          toast.success('Usunięto szkic');
-          router.refresh();
-          return null;
-        }} />
+      <ConfirmDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)} title={many(deleting) ? `Usunąć szkice (${deleting!.length})?` : 'Usunąć szkic?'}
+        description={`Konto ${account.name}. ${many(deleting) ? 'Szkice i ich zdjęcia' : 'Szkic i jego zdjęcia'} zostaną usunięte na stałe, bez możliwości przywrócenia.${deleting?.some((r) => r.offerId) ? ' Szkic z numerem oferty usuniemy tylko wtedy, gdy Allegro potwierdzi, że tej oferty już nie ma. Ofert w Allegro nie usuwamy.' : ''}`}
+        confirmLabel={many(deleting) ? `Usuń szkice (${deleting!.length})` : 'Usuń szkic'} destructive
+        onConfirm={async () => finish(await deleteDrafts(deleting!.map((r) => r.id)), 'Usunięto szkice')}>
+        <DraftNames rows={deleting} />
+      </ConfirmDialog>
 
-      <ConfirmDialog open={!!returning} onOpenChange={(o) => !o && setReturning(null)} title="Zwróć szkic do poprawy"
-        description={returning?.title ?? undefined} confirmLabel="Zwróć do poprawy" destructive
-        onConfirm={async () => {
-          const r = await returnForFix(returning!.id, reason);
-          if (!r.ok) return r.error ?? 'Nie udało się zwrócić szkicu';
-          toast.success('Szkic zwrócony do poprawy');
-          router.refresh();
-          return null;
-        }}>
+      <ConfirmDialog open={!!returning} onOpenChange={(o) => !o && setReturning(null)} title={many(returning) ? `Zwróć do poprawy: ${returning!.length}` : 'Zwróć szkic do poprawy'}
+        description={many(returning) ? 'Wybrany powód zostanie zapisany przy każdym z tych szkiców.' : undefined} confirmLabel="Zwróć do poprawy" destructive
+        onConfirm={async () => finish(await returnForFix(returning!.map((r) => r.id), reason), 'Zwrócono do poprawy')}>
+        <DraftNames rows={returning} />
         <fieldset className="space-y-1">
           <legend className="mb-1 font-medium">Powód</legend>
           {Object.entries(REASONS).map(([k, label]) => (

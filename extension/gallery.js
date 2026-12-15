@@ -131,7 +131,48 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage && typeof locatio
         sender.id === chrome.runtime.id) {
       reply(readAmazonProduct());
     }
+    if (message.type === 'wystawiarka-read-agent' && sender.id === chrome.runtime.id) reply(readAgentPage());
   });
+}
+
+/**
+ * Strona dla agenta szukającego produktów: wyniki wyszukiwania albo karta produktu z oceną i sprzedażą.
+ * Liczby zostają tekstem, odczytuje je panel (src/lib/amazonAgent.ts).
+ */
+function readAgentPage(document = window.document, address = window.location.href) {
+  const clean = value => String(value ?? '').replace(/[\u200e\u200f]/g, '').replace(/\s+/g, ' ').trim();
+  const text = (root, selector) => clean(root.querySelector(selector)?.textContent).slice(0, 200) || null;
+
+  // Strona z pytaniem, czy to robot: agent się zatrzymuje, nie próbuje jej przejść.
+  const blocked = Boolean(document.querySelector('form[action*="validateCaptcha"], #captchacharacters'));
+  const account = document.querySelector('#nav-link-accountList');
+  const signedIn = Boolean(account) &&
+    !/zaloguj|sign ?in/i.test(clean(account.textContent) + ' ' + (account.getAttribute('href') || '') + ' ' + (account.getAttribute('data-nav-role') || ''));
+
+  if (new URL(address).pathname !== '/s') {
+    return {
+      blocked, signedIn,
+      product: blocked ? null : readAmazonProduct(document, address),
+      ratingText: clean(document.querySelector('#acrPopover')?.getAttribute('title')).slice(0, 200) || text(document, '#acrPopover .a-icon-alt'),
+      reviewsText: text(document, '#acrCustomerReviewText'),
+      boughtText: text(document, '#social-proofing-faceout-title-tk_bought, #socialProofingAsinFaceout_feature_div'),
+    };
+  }
+  const results = [];
+  for (const card of document.querySelectorAll('[data-component-type="s-search-result"][data-asin]')) {
+    const asin = (card.getAttribute('data-asin') || '').toUpperCase();
+    if (!/^[A-Z0-9]{10}$/.test(asin) || results.some(r => r.asin === asin)) continue;
+    const bought = [...card.querySelectorAll('span')].map(el => clean(el.textContent))
+      .find(t => t.length < 100 && /\d/.test(t) && /miesi|past month/i.test(t));
+    results.push({
+      asin,
+      title: text(card, 'h2') || asin,
+      ratingText: text(card, '.a-icon-alt'),
+      reviewsText: text(card, 'a[href*="customerReviews"]'),
+      boughtText: bought || null,
+    });
+  }
+  return { blocked, signedIn, results: results.slice(0, 100) };
 }
 
 function readAmazonProduct(document = window.document, address = window.location.href) {
@@ -283,4 +324,4 @@ function readAmazonProduct(document = window.document, address = window.location
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { readGallery, readAmazonProduct };
+if (typeof module !== 'undefined') module.exports = { readGallery, readAmazonProduct, readAgentPage };

@@ -14,6 +14,7 @@ import { parseBatchAmazonUrls, type AutoQueueMeta } from '@/lib/autoQueueHelpers
 import { importViaExtension, isExtensionReady, pingExtension } from '@/lib/extensionBridge';
 import { formatPLN } from '@/lib/pricingCalculator';
 import { QueuePills, QueueProgress, useAutoQueueRunner } from '../drafts/AutoQueuePanel';
+import { AgentPanel } from './AgentPanel';
 import { addProducts, removeProducts, saveNote, saveRead } from './actions';
 
 export type SavedRow = {
@@ -96,7 +97,9 @@ export function SavedList({ rows, account, aiEnabled, aiProvider, chatgpt }: {
         </div>
       </form>
 
-      {!rows.length ? <EmptyState title="Lista jest pusta">Wklej powyżej linki do produktów, z których chcesz zrobić oferty.</EmptyState> : (
+      <AgentPanel account={account} runner={runner} />
+
+      {!rows.length ? <EmptyState title="Lista jest pusta">Wklej powyżej linki do produktów albo uruchom agenta.</EmptyState> : (
         <section className="rounded-2xl border bg-card shadow-xs" aria-label="Produkty na liście">
           <div className="space-y-2 border-b p-5">
             <div className="flex flex-wrap items-center gap-3">

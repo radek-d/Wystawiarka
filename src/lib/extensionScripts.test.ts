@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ExtensionAmazonPayloadSchema } from './amazonSource';
-import { importViaExtension, isExtensionReady, pingExtension } from './extensionBridge';
+import { importViaExtension, installedVersion, isExtensionReady, isOlderVersion, pingExtension } from './extensionBridge';
 import { fillMaskedArea as fillMaskedAreaTs } from './maskFill';
 
 const require = createRequire(import.meta.url);
@@ -199,6 +199,39 @@ describe('extension/gallery.js', () => {
   });
 });
 
+describe('extension/gallery.js: readAgentPage', () => {
+  const { readAgentPage } = require(path.join(extDir, 'gallery.js'));
+  const SEARCH = 'https://www.amazon.pl/s?k=lampki';
+  const login = (text: string, href: string) => makeEl({ tag: 'a', textContent: text, attrs: { href } });
+  const loggedOut = login('Witaj, Zaloguj się', 'https://www.amazon.pl/ap/signin');
+  const resultCard = (asin: string, parts: Record<string, MockElement[]>) => ({ ...makeMockDocument(parts), getAttribute: () => asin }) as unknown as MockElement;
+
+  it('czyta wyniki wyszukiwania bez powtórzeń i pustych numerów', () => {
+    const lamp = {
+      h2: [makeEl({ tag: 'h2', textContent: ' Lampka  LED ' })],
+      '.a-icon-alt': [makeEl({ tag: 'span', textContent: '4,5 z 5 gwiazdek' })],
+      'a[href*="customerReviews"]': [makeEl({ tag: 'a', textContent: '1 234' })],
+      span: [makeEl({ tag: 'span', textContent: '89,99 zł' }), makeEl({ tag: 'span', textContent: 'Kupiono ponad 100 w zeszłym miesiącu' })],
+    };
+    const doc = makeMockDocument({
+      '#nav-link-accountList': [loggedOut],
+      '[data-component-type="s-search-result"][data-asin]': [resultCard('B0ABCDEFGH', lamp), resultCard('B0ABCDEFGH', lamp), resultCard('', {}), resultCard('B0ABCDEFG2', {})],
+    });
+    expect(readAgentPage(doc, SEARCH)).toEqual({
+      blocked: false, signedIn: false,
+      results: [
+        { asin: 'B0ABCDEFGH', title: 'Lampka LED', ratingText: '4,5 z 5 gwiazdek', reviewsText: '1 234', boughtText: 'Kupiono ponad 100 w zeszłym miesiącu' },
+        { asin: 'B0ABCDEFG2', title: 'B0ABCDEFG2', ratingText: null, reviewsText: null, boughtText: null },
+      ],
+    });
+  });
+
+  it('rozpoznaje zalogowane konto i stronę z pytaniem o robota', () => {
+    expect(readAgentPage(makeMockDocument({ '#nav-link-accountList': [login('Witaj, Jan Konto i listy', 'https://www.amazon.pl/gp/css/homepage.html')] }), SEARCH).signedIn).toBe(true);
+    expect(readAgentPage(makeMockDocument({ '#captchacharacters': [makeEl({ tag: 'input' })] }), 'https://www.amazon.pl/dp/B0ABCDEFGH')).toMatchObject({ blocked: true, product: null });
+  });
+});
+
 describe('extension/manual-fill.js', () => {
   it('produces identical pixel output to src/lib/maskFill.ts', () => {
     const { fillMaskedArea } = require(path.join(extDir, 'manual-fill.js'));
@@ -285,8 +318,17 @@ describe('src/lib/extensionBridge.ts', () => {
 
   it('detects extension readiness via documentElement dataset', () => {
     expect(isExtensionReady()).toBe(false);
+    expect(installedVersion()).toBeNull();
     installMockBrowser();
     expect(isExtensionReady()).toBe(true);
+    expect(installedVersion()).toBe('0');
+    document.documentElement.dataset.wystawiarkaVersion = '2.10.1';
+    expect(installedVersion()).toBe('2.10.1');
+  });
+
+  it('porównuje wersje wtyczki liczbowo', () => {
+    for (const old of ['0', '2.9.2', '2.10', '2.10.0']) expect(isOlderVersion(old, '2.10.1')).toBe(true);
+    for (const ok of ['2.10.1', '2.11', '3.0.0']) expect(isOlderVersion(ok, '2.10.1')).toBe(false);
   });
 
   it('pingExtension resolves true on matching pong and false on timeout', async () => {

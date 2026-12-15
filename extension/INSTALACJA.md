@@ -13,6 +13,16 @@ Wtyczka z tego folderu (`extension/`) działa w **Opera GX** oraz **Google Chrom
 5. Otwórz Wystawiarkę (`http://localhost:3000/drafts` albo adres na Vercel) i odśwież stronę (`Cmd+R` / `Ctrl+R`).
 6. W panelu kolejki powinien pojawić się zielony status **`Wtyczka aktywna`**.
 
+## Agent szukający produktów — jednorazowe ustawienie
+
+Agent z zakładki **Moja lista** szuka na amazon.pl w osobnym oknie prywatnym, żeby nie używać żadnego konta Amazon. Wtyczka potrzebuje na to zgody:
+
+1. Otwórz `chrome://extensions` (Opera GX: `opera://extensions`) i kliknij **Szczegóły** przy wtyczce Galeria Amazon.
+2. Włącz **Zezwalaj w trybie incognito** (Opera GX: **Zezwól w trybie prywatnym**).
+3. Odśwież Wystawiarkę.
+
+W oknie, które otworzy agent, nie loguj się na Amazon. Gdy Amazon poprosi o potwierdzenie, że nie jesteś robotem, agent kończy pracę.
+
 ## Google Chrome — krok po kroku
 
 1. Otwórz `chrome://extensions`.

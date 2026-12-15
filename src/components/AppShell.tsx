@@ -9,6 +9,7 @@ import type { Account } from '@/lib/accounts';
 import { ROLE_LABEL } from '@/lib/status';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { DeliveryRefresher } from '@/components/DeliveryRefresher';
+import { ExtensionUpdateDialog } from '@/components/ExtensionUpdateDialog';
 import { useUnreadAlerts } from '@/components/useUnreadAlerts';
 
 type Props = {
@@ -157,6 +158,7 @@ export function AppShell({ accounts, current, user, children }: Props) {
           </Link>
           <ThemeToggle />
           <DeliveryRefresher />
+          <ExtensionUpdateDialog />
         </header>
         <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-8 md:px-8" aria-busy={pending}>
           {pending ? (

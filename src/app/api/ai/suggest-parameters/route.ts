@@ -77,7 +77,7 @@ export async function POST(req: Request) {
     } else if (useGemini) {
       ({ output, cached } = await runGeminiJob({ kind: 'suggest_parameters', model: geminiModels().fast, maxTokens: 4096, draftId: b.draftId, schema: Suggestions, system: SYSTEM, user }));
     } else {
-      ({ output, cached } = await runAiJob({ kind: 'suggest_parameters', model: models().fast, maxTokens: 3000, draftId: b.draftId, schema: Suggestions, system: SYSTEM, user }));
+      ({ output, cached } = await runAiJob({ kind: 'suggest_parameters', model: models().fast, maxTokens: 8000, timeoutMs: 40_000, draftId: b.draftId, schema: Suggestions, system: SYSTEM, user }));
     }
 
     const byId = new Map(defs.map((d) => [d.id, d]));

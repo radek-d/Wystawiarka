@@ -7,8 +7,8 @@ import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
-import { ConfigError, HttpError, supabaseServer } from '@/lib/supabase';
-import { escapeXmlTag, factsToText, type OfferContent, type ProductFacts } from '@/lib/offerContent';
+import { ConfigError, HttpError, supabaseServer } from './supabase';
+import { escapeXmlTag, factsToText, type OfferContent, type ProductFacts } from './offerContent';
 
 export type AiKind = 'generate_offer' | 'suggest_categories' | 'suggest_parameters' | 'summarize_research';
 
@@ -22,17 +22,21 @@ function anthropic() {
   if (!process.env.ANTHROPIC_API_KEY) {
     throw new ConfigError('Generowanie z Claude nie jest włączone. Użyj „Kopiuj prompt do Claude Chat” albo pomocnika ChatGPT.');
   }
-  client ??= new Anthropic({ maxRetries: 2, timeout: 120_000 });
+  client ??= new Anthropic({ maxRetries: 1 });
   return client;
 }
 
 /** Zamienia błędy SDK na komunikaty dla użytkownika (bez szczegółów technicznych). */
 function mapAiError(e: unknown): never {
-  if (e instanceof Anthropic.AuthenticationError) throw new HttpError(503, 'Klucz Claude API jest nieprawidłowy', 'AI_AUTH');
+  if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) {
+    throw new HttpError(503, 'Klucz Claude API jest nieprawidłowy lub nie ma uprawnień', 'AI_AUTH');
+  }
+  if (e instanceof Anthropic.NotFoundError) throw new HttpError(503, 'Ustawiony model Claude nie istnieje. Administrator musi poprawić nazwę modelu.', 'AI_MODEL');
+  if (e instanceof Anthropic.APIConnectionError) throw new HttpError(504, 'Claude nie odpowiedział na czas. Spróbuj ponownie.', 'AI_TIMEOUT');
   if (e instanceof Anthropic.RateLimitError) throw new HttpError(429, 'Przekroczony limit Claude API. Spróbuj za chwilę.', 'AI_RATE_LIMIT');
   if (e instanceof Anthropic.APIError) {
     const msg = String(e.message ?? '');
-    if (/credit|billing|balance/i.test(msg)) throw new HttpError(402, 'Brak kredytów Claude API w Claude Console', 'AI_CREDITS');
+    if (e.status === 402 || /credit|billing|balance|usage limits/i.test(msg)) throw new HttpError(402, 'Skończyły się kredyty albo limit wydatków Claude API (Claude Console)', 'AI_CREDITS');
     if (e.status === 529 || e.status === 503) throw new HttpError(503, 'Claude API jest chwilowo przeciążone. Spróbuj ponownie.', 'AI_OVERLOADED');
     throw new HttpError(502, `Błąd Claude API (${e.status ?? 'brak statusu'})`, 'AI_ERROR');
   }
@@ -45,10 +49,15 @@ type RunOpts<T extends z.ZodType> = {
   system: string;
   user: string;
   schema: T;
-  maxTokens: number;
+  maxTokens: number; // razem z myśleniem modelu, które w Claude 5.5 jest domyślnie włączone
+  timeoutMs: number; // jedna próba; SDK ponawia raz, więc dwie próby muszą się zmieścić w maxDuration trasy
   draftId?: string | null;
   force?: boolean; // pomija pamięć podręczną
 };
+
+function jsonOrNull(text: string): unknown {
+  try { return JSON.parse(text); } catch { return null; }
+}
 
 /** Klucz pamięci podręcznej: rodzaj zadania, model, instrukcje i dane. */
 export const aiInputHash = (kind: AiKind, model: string, system: string, user: string) =>
@@ -81,13 +90,13 @@ export async function runAiJob<T extends z.ZodType>(o: RunOpts<T>): Promise<{ ou
 
   let res;
   try {
-    res = await anthropic().messages.parse({
+    res = await anthropic().messages.create({
       model: o.model,
       max_tokens: o.maxTokens,
       system: o.system,
       messages: [{ role: 'user', content: o.user }],
-      output_config: { format: zodOutputFormat(o.schema) },
-    });
+      output_config: { format: zodOutputFormat(o.schema), effort: 'low' },
+    }, { timeout: o.timeoutMs });
   } catch (e) {
     await log({ error: e instanceof Error ? e.message.slice(0, 300) : 'error' });
     mapAiError(e);
@@ -97,12 +106,15 @@ export async function runAiJob<T extends z.ZodType>(o: RunOpts<T>): Promise<{ ou
     await log({ ...usage, error: 'refusal' });
     throw new HttpError(422, 'Claude odmówił przygotowania treści dla tych danych', 'AI_REFUSAL');
   }
-  if (res.stop_reason === 'max_tokens' || !res.parsed_output) {
+  // Bez messages.parse(): przy uciętej odpowiedzi rzuca wyjątek, zanim poznamy stop_reason i zużycie tokenów.
+  const text = res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
+  const parsed = o.schema.safeParse(jsonOrNull(text));
+  if (res.stop_reason === 'max_tokens' || !parsed.success) {
     await log({ ...usage, error: `schema:${res.stop_reason}` });
     throw new HttpError(502, 'Odpowiedź Claude nie pasuje do schematu. Spróbuj ponownie.', 'AI_SCHEMA');
   }
-  await log({ ...usage, output: res.parsed_output });
-  return { output: res.parsed_output as z.infer<T>, cached: false };
+  await log({ ...usage, output: parsed.data });
+  return { output: parsed.data, cached: false };
 }
 
 // ---------- Generowanie treści oferty ----------
@@ -150,7 +162,7 @@ export async function offerPrompt(facts: ProductFacts) {
 export async function generateOffer(facts: ProductFacts, opts: { draftId?: string | null; force?: boolean } = {}): Promise<GenerateResult> {
   const { system, user } = await offerPrompt(facts);
   const { output, cached } = await runAiJob({
-    kind: 'generate_offer', model: models().main, system, user, schema: GeneratedOffer, maxTokens: 4000, ...opts,
+    kind: 'generate_offer', model: models().main, system, user, schema: GeneratedOffer, maxTokens: 16000, timeoutMs: 120_000, ...opts,
   });
   return toGenerateResult(output, cached);
 }

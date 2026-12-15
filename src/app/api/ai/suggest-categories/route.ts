@@ -61,7 +61,7 @@ export async function POST(req: Request) {
       }));
     } else {
       ({ output, cached } = await runAiJob({
-        kind: 'suggest_categories', model: models().fast, maxTokens: 800, draftId: b.draftId, schema: Ranking,
+        kind: 'suggest_categories', model: models().fast, maxTokens: 4000, timeoutMs: 25_000, draftId: b.draftId, schema: Ranking,
         system: SYSTEM, user,
       }));
     }

@@ -4,15 +4,15 @@
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { allegro, AllegroError, categoryParameters, productsByGtin } from '@/lib/allegroClient';
-import { autoMatchParameters, extractEanFromParams, isValidGtin, normalizeGtin, type ParamValue } from '@/lib/allegroParams';
-import { applyEanToParameters, canResume, fillEmpty, parseAutoQueue, parseBatchAmazonUrls, QUEUE_STALE_MS } from '@/lib/autoQueueHelpers';
+import { autoMatchParameters, enforceFixedParameters, extractEanFromParams, isValidGtin, normalizeGtin, type ParamValue } from '@/lib/allegroParams';
+import { applyEanToParameters, applyParamInputs, canResume, fillEmpty, parseAutoQueue, parseBatchAmazonUrls, QUEUE_STALE_MS } from '@/lib/autoQueueHelpers';
 import { confirmPendingCreate, createOfferFromDraft } from '@/lib/offerPublisher';
 import { APPROVE_LIMIT } from '@/lib/status';
 import { DELIVERY_REFRESH_HOURS, recordDelivery } from '@/lib/deliverySync';
 import { draftChecks } from '@/lib/draftChecks';
 import { eanConflictText, findEanConflict, type CatalogProduct } from '@/lib/eanCatalog';
 import { ExtensionAmazonPayloadSchema, normalizeAmazonUrl, normalizeExtensionProduct } from '@/lib/amazonSource';
-import type { ProductFacts } from '@/lib/offerContent';
+import { OfferContentSchema, validateOfferContent, type OfferContent, type ProductFacts } from '@/lib/offerContent';
 import { recordOfferAmazon } from '@/lib/offerAmazonSync';
 import { calculationSnapshot, type CalculationSnapshot } from '@/lib/pricingServer';
 import { ConfigError, HttpError, requireSession, supabaseAdmin, supabaseServer } from '@/lib/supabase';
@@ -292,24 +292,27 @@ const QuickFieldsInput = z.object({
   draftId: z.uuid(),
   ean: z.string().max(64).nullish(),
   priceGross: z.number().positive().max(1_000_000).nullish(),
+  purchaseGross: z.number().positive().max(1_000_000).optional(),
+  parameters: z.array(z.object({ id: z.string().max(40), value: z.string().max(1000) })).max(100).optional(),
+  category: z.object({ id: z.string().regex(/^\d{1,12}$/), name: z.string().max(300), path: z.string().max(1000) }).optional(),
+  content: OfferContentSchema.optional(),
 });
 
 const EDITABLE_STATUSES = new Set(['DRAFT', 'PENDING_APPROVAL', 'NEEDS_FIX', 'ERROR']);
 
-export async function setDraftQuickFields(input: {
-  draftId: string;
-  ean?: string | null;
-  priceGross?: number | null;
-}): Promise<
+/** Zapisuje z szybkiej weryfikacji tylko podane pola; reszta szkicu zostaje bez zmian. */
+export async function setDraftQuickFields(input: z.input<typeof QuickFieldsInput>): Promise<
   | {
       ok: true;
+      status: string;
       updatedAt: string;
       priceGross: number | null;
       ean: string;
+      parameters: ParamValue[];
       marginPct: number | null;
       meetsThreshold: boolean | null;
       requiredMarginPct: number | null;
-      /** Powód, dla którego Allegro odrzuciłoby szkic z tym kodem EAN, albo null. */
+      /** Powód, dla którego Allegro odrzuciłoby szkic z tym kodem EAN i parametrami, albo null. */
       blocker: string | null;
     }
   | { ok: false; error: string }
@@ -320,7 +323,7 @@ export async function setDraftQuickFields(input: {
     const sb = await supabaseServer();
     const { data: draft } = await sb
       .from('drafts')
-      .select('id, allegro_account_id, status, category_id, parameters, price_gross, purchase_gross, calculation, source_data, updated_at')
+      .select('id, allegro_account_id, status, title, content, category_id, category_confirmed, parameters, price_gross, purchase_gross, calculation, source_data, updated_at')
       .eq('id', parsed.draftId)
       .maybeSingle();
     if (!draft) return { ok: false, error: 'Nie znaleziono szkicu' };
@@ -330,22 +333,41 @@ export async function setDraftQuickFields(input: {
       return { ok: false, error: 'Szkic został już zaakceptowany i nie można go edytować' };
     }
 
-    const defs = draft.category_id ? await categoryParameters(draft.allegro_account_id, draft.category_id) : [];
+    const categoryId: string | null = parsed.category?.id ?? draft.category_id;
+    const defs = categoryId ? await categoryParameters(draft.allegro_account_id, categoryId) : [];
     let nextParams = (Array.isArray(draft.parameters) ? draft.parameters : []) as ParamValue[];
     let nextEan = extractEanFromParams(nextParams, defs);
 
     const patch: Record<string, unknown> = {};
     let blocker: string | null = null;
+    const source = (draft.source_data ?? {}) as Record<string, unknown>;
+    let missingParams = source.missingParams as string[] | undefined;
 
+    if (parsed.category) {
+      Object.assign(patch, { category_id: parsed.category.id, category_name: parsed.category.name, category_path: parsed.category.path, category_confirmed: true });
+    }
+    if (parsed.content) Object.assign(patch, { content: parsed.content, title: parsed.content.title });
+    if (parsed.purchaseGross) Object.assign(patch, { purchase_gross: parsed.purchaseGross, purchase_currency: 'PLN' });
+
+    if (parsed.parameters?.length) {
+      const applied = applyParamInputs(nextParams, defs, parsed.parameters);
+      const bad = Object.entries(applied.errors)[0];
+      if (bad) return { ok: false, error: `${defs.find((d) => d.id === bad[0])?.name ?? 'Parametr'}: ${bad[1]}` };
+      nextParams = applied.parameters;
+    }
     if (parsed.ean !== undefined) {
       const applied = applyEanToParameters(nextParams, defs, parsed.ean ?? '');
       if (!applied.ok) return { ok: false, error: applied.error };
       nextParams = applied.parameters;
       nextEan = applied.ean;
+    }
+    if (parsed.ean !== undefined || parsed.parameters?.length || parsed.category) {
+      nextParams = enforceFixedParameters(defs, nextParams);
       patch.parameters = nextParams;
       if (defs.length) {
-        const checks = await draftChecks(draft.allegro_account_id, draft.category_id, defs, nextParams);
-        patch.source_data = { ...(draft.source_data as Record<string, unknown> | null), ...checks };
+        const checks = await draftChecks(draft.allegro_account_id, categoryId, defs, nextParams);
+        patch.source_data = { ...source, ...checks };
+        missingParams = checks.missingParams;
         blocker = checks.eanConflict ? eanConflictText(checks.eanConflict) : checks.missingParams.length ? `Uzupełnij wymagane parametry: ${checks.missingParams.join(', ')}.` : null;
       }
     }
@@ -353,12 +375,13 @@ export async function setDraftQuickFields(input: {
     const prevPrice = draft.price_gross != null ? Number(draft.price_gross) : null;
     const nextPrice = parsed.priceGross !== undefined ? parsed.priceGross : prevPrice;
     const priceChanged = parsed.priceGross !== undefined && nextPrice !== prevPrice;
+    const purchaseGross = parsed.purchaseGross ?? (draft.purchase_gross != null ? Number(draft.purchase_gross) : null);
 
     let nextCalc = (draft.calculation as CalculationSnapshot | null) ?? null;
-    if (priceChanged) {
-      patch.price_gross = nextPrice;
-      if (nextPrice != null && draft.purchase_gross != null && draft.category_id) {
-        nextCalc = await calculationSnapshot(draft.allegro_account_id, draft.category_id, nextPrice, Number(draft.purchase_gross));
+    if (priceChanged) patch.price_gross = nextPrice;
+    if (priceChanged || parsed.purchaseGross || parsed.category) {
+      if (nextPrice != null && purchaseGross != null && categoryId) {
+        nextCalc = await calculationSnapshot(draft.allegro_account_id, categoryId, nextPrice, purchaseGross);
       } else if (nextPrice == null) {
         nextCalc = null;
       }
@@ -366,9 +389,18 @@ export async function setDraftQuickFields(input: {
     }
 
     let updatedAt: string = draft.updated_at;
+    let status: string = draft.status;
+    const content = (parsed.content ?? draft.content) as OfferContent | null;
+    const queue = parseAutoQueue(source)?.state;
+    const complete = !!content && !validateOfferContent(content, { brand: typeof source.brand === 'string' ? source.brand : null }).length
+      && !!(parsed.category || draft.category_confirmed) && !!nextCalc && !missingParams?.length && !blocker && queue !== 'queued' && queue !== 'running';
+    // Poprawiony szkic po błędzie lub zwrocie wraca do decyzji (baza nie przyjmuje zapisu z dawnym statusem), a roboczy trafia tam, gdy ma komplet danych.
+    const fixed = (draft.status === 'ERROR' || draft.status === 'NEEDS_FIX') && Object.keys(patch).length > 0;
+    if (fixed || (draft.status === 'DRAFT' && complete)) {
+      status = 'PENDING_APPROVAL';
+      Object.assign(patch, { status, last_error: null });
+    }
     if (Object.keys(patch).length > 0) {
-      // Poprawiony szkic po błędzie lub zwrocie wraca do decyzji (baza nie przyjmuje zapisu z dawnym statusem).
-      if (draft.status === 'ERROR' || draft.status === 'NEEDS_FIX') Object.assign(patch, { status: 'PENDING_APPROVAL', last_error: null });
       const { data: updated, error } = await sb
         .from('drafts')
         .update(patch)
@@ -384,9 +416,11 @@ export async function setDraftQuickFields(input: {
 
     return {
       ok: true,
+      status,
       updatedAt,
       priceGross: nextPrice,
       ean: nextEan,
+      parameters: nextParams,
       marginPct: nextCalc?.result?.marginPct ?? null,
       meetsThreshold: nextCalc?.meetsThreshold ?? null,
       requiredMarginPct: nextCalc?.requiredMarginPct ?? null,

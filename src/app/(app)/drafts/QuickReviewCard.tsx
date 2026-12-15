@@ -10,12 +10,18 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Pill } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
-import { isValidGtin, normalizeGtin } from '@/lib/allegroParams';
+import type { AllegroParameter } from '@/lib/allegroClient';
+import { blockingMissing, enforceFixedParameters, fieldsToFill, findEanParam, isValidGtin, normalizeGtin, type ParamValue } from '@/lib/allegroParams';
+import { applyEanToParameters, applyParamInputs } from '@/lib/autoQueueHelpers';
 import { formatPct, formatPLN } from '@/lib/pricingCalculator';
 import { confirmImages, draftImages } from '@/app/(app)/lister/actions';
 import { eanInCatalog, setDraftQuickFields } from './actions';
 import { amazonThumb } from '@/lib/safeUrl';
+import { hasForbiddenTitleWord, validateOfferContent, withoutForbiddenWords, type OfferContent, type ProductFacts } from '@/lib/offerContent';
+import { CategoryPicker, type PickedCategory } from '@/components/lister/CategoryPicker';
+import type { ChatgptState } from '@/components/lister/SectionEditor';
 
+const SectionEditor = dynamic(() => import('@/components/lister/SectionEditor').then((m) => m.SectionEditor), { ssr: false });
 const ImageEditor = dynamic(() => import('@/components/lister/ImageEditor').then((m) => m.ImageEditor), { ssr: false });
 
 type Img = {
@@ -48,6 +54,14 @@ export type QuickReviewDraft = {
   missing: string[];
   updatedAt: string;
   ean: string;
+  accountId: string;
+  category: PickedCategory | null;
+  parameters: ParamValue[];
+  hasContent: boolean;
+  /** Treść tylko wtedy, gdy łamie zasady oferty. */
+  content: OfferContent | null;
+  facts: ProductFacts;
+  lastError: string | null;
   amazonGallery: string[];
 };
 
@@ -73,14 +87,16 @@ function errorText(e: unknown, fallback: string): string {
 
 export function QuickReviewCard({
   draft,
+  ai,
   onApprove,
   onChanged,
   onFixed,
 }: {
   draft: QuickReviewDraft;
+  ai: { aiEnabled: boolean; aiProvider?: 'claude' | 'gemini' | null; chatgpt: ChatgptState };
   onApprove: (fresh: { id: string; updatedAt: string; price: number }) => void;
   onChanged: () => void;
-  /** Zapis szkicu po błędzie lub zwrocie: serwer przestawił go na „Do decyzji”. */
+  /** Zapis poprawionego lub uzupełnionego szkicu: serwer przestawił go na „Do decyzji”. */
   onFixed: () => void;
 }) {
   const [imgState, setImgState] = useState<ImgState>({
@@ -118,6 +134,29 @@ export function QuickReviewCard({
     requiredMarginPct: draft.requiredMarginPct,
   });
   const [savingFields, setSavingFields] = useState(false);
+
+  // Pola pokazywane tylko, gdy szkic ich nie ma: tytuł i opis, kategoria, koszt zakupu.
+  const [content, setContent] = useState(draft.content);
+  const [savedContent, setSavedContent] = useState(draft.content);
+  const [category, setCategory] = useState(draft.category);
+  const [savedCategory, setSavedCategory] = useState(draft.category);
+  const [purchaseText, setPurchaseText] = useState('');
+  const [savedPurchase, setSavedPurchase] = useState(draft.purchaseGross);
+
+  // Wymagane parametry kategorii, których brakuje w szkicu.
+  const [loadedDefs, setLoadedDefs] = useState<{ categoryId: string; defs: AllegroParameter[] } | null>(null);
+  const categoryId = category?.confirmed ? category.id : undefined;
+  const defs = loadedDefs && loadedDefs.categoryId === categoryId ? loadedDefs.defs : null;
+  const [defsError, setDefsError] = useState<string | null>(null);
+  const [params, setParams] = useState(draft.parameters);
+  const [paramInputs, setParamInputs] = useState<Record<string, string>>({});
+  const loadDefs = useCallback(() => {
+    if (!categoryId) return;
+    api<{ parameters?: AllegroParameter[] }>(`/api/allegro/categories?account=${draft.accountId}&id=${categoryId}&parameters=1`)
+      .then((r) => { setLoadedDefs({ categoryId, defs: r.parameters ?? [] }); setDefsError(null); })
+      .catch((e) => setDefsError(errorText(e, 'Nie udało się pobrać parametrów kategorii')));
+  }, [draft.accountId, categoryId]);
+  useEffect(() => { loadDefs(); }, [loadDefs]);
 
   const reloadImages = useCallback(async () => {
     const r = await draftImages(draft.id);
@@ -202,7 +241,24 @@ export function QuickReviewCard({
 
   const priceDirty = parsedPrice !== savedPrice;
   const eanDirty = normalizedEan !== savedEan;
-  const fieldsDirty = priceDirty || eanDirty;
+  const filledInputs = Object.entries(paramInputs).filter(([, v]) => v.trim()).map(([id, value]) => ({ id, value }));
+  const parsedPurchase = parsePriceInput(purchaseText);
+  const contentDirty = content !== savedContent;
+  const categoryDirty = !!category?.confirmed && (category.id !== savedCategory?.id || !savedCategory.confirmed);
+  const fieldsDirty = priceDirty || eanDirty || filledInputs.length > 0 || contentDirty || categoryDirty || parsedPurchase != null;
+
+  const contentIssues = content ? validateOfferContent(content, { brand: draft.facts.brand }) : [];
+  // Przy samych uwagach do tytułu wystarczy jedno pole; pełny edytor tylko przy braku lub błędach opisu.
+  const titleOnly = !!draft.content && validateOfferContent(draft.content, { brand: draft.facts.brand }).every((i) => i.field === 'title');
+
+  const eanDef = defs ? findEanParam(defs) : undefined;
+  const baseParams = enforceFixedParameters(defs ?? [], params);
+  const paramFields = defs ? fieldsToFill(defs, baseParams, draft.lastError).filter((d) => d.id !== eanDef?.id) : [];
+  const { parameters: typedParams, errors: paramErrors } = applyParamInputs(baseParams, defs ?? [], filledInputs);
+  const paramsInvalid = Object.keys(paramErrors).length > 0;
+  // Braki po zapisie tego, co jest wpisane w karcie (EAN uzupełnia też Model i Kod producenta).
+  const withEan = defs && eanDirty ? applyEanToParameters(typedParams, defs, normalizedEan) : null;
+  const missingParams = defs ? blockingMissing(defs, withEan?.ok ? withEan.parameters : typedParams).map((d) => d.name).join(', ') : null;
 
   async function saveQuickFields(): Promise<{
     ok: boolean;
@@ -218,12 +274,24 @@ export function QuickReviewCard({
       toast.error('Podaj poprawną, dodatnią cenę w PLN.');
       return { ok: false, updatedAt, price: savedPrice };
     }
+    if (purchaseText.trim() && parsedPurchase == null) {
+      toast.error('Podaj poprawny, dodatni koszt zakupu w PLN.');
+      return { ok: false, updatedAt, price: savedPrice };
+    }
+    if (paramsInvalid) {
+      toast.error('Popraw zaznaczone parametry.');
+      return { ok: false, updatedAt, price: savedPrice };
+    }
     setSavingFields(true);
     try {
       const res = await setDraftQuickFields({
         draftId: draft.id,
         ...(eanDirty ? { ean: normalizedEan } : {}),
         ...(priceDirty ? { priceGross: parsedPrice } : {}),
+        ...(filledInputs.length ? { parameters: filledInputs } : {}),
+        ...(parsedPurchase != null ? { purchaseGross: parsedPurchase } : {}),
+        ...(contentDirty && content ? { content } : {}),
+        ...(categoryDirty && category ? { category: { id: category.id, name: category.name, path: category.path } } : {}),
       });
       if (!res.ok) {
         toast.error(res.error);
@@ -236,15 +304,20 @@ export function QuickReviewCard({
       }
       setSavedEan(res.ean);
       setEanText(res.ean);
+      setParams(res.parameters);
+      setParamInputs({});
+      setSavedContent(content);
+      if (categoryDirty) setSavedCategory(category);
+      if (parsedPurchase != null) { setSavedPurchase(parsedPurchase); setPurchaseText(''); }
       if (eanDirty) checkCatalog(res.ean);
       setMargin({
         marginPct: res.marginPct,
         meetsThreshold: res.meetsThreshold,
         requiredMarginPct: res.requiredMarginPct,
       });
-      toast.success('Zapisano cenę i EAN');
+      toast.success('Zapisano zmiany');
       onChanged();
-      if (draft.status === 'ERROR' || draft.status === 'NEEDS_FIX') onFixed();
+      if (res.status !== draft.status) onFixed();
       return { ok: true, updatedAt: res.updatedAt, price: res.priceGross, blocker: res.blocker };
     } finally {
       setSavingFields(false);
@@ -264,15 +337,22 @@ export function QuickReviewCard({
     ? draft.reviewed
     : imgState.images.length > 0 && !!imgState.review;
 
-  const remainingMissing = useMemo(() => {
-    return draft.missing.filter((m) => {
+  const contentMissing = content ? contentIssues.map((i) => i.message) : draft.hasContent || savedContent ? [] : ['tytuł', 'opis'];
+  const calcOnSave = fieldsDirty && !!category?.confirmed && parsedPrice != null && (parsedPurchase ?? savedPurchase) != null;
+  const remainingMissing = (() => {
+    const rest = draft.missing.filter((m) => {
+      if (m === 'tytuł' || m === 'opis' || m.startsWith('treść: ')) return false;
+      if ((m === 'kategoria' || m === 'zatwierdzenie kategorii') && category?.confirmed) return false;
+      if (m === 'koszt zakupu' && (parsedPurchase ?? savedPurchase) != null) return false;
+      if (missingParams != null && m.startsWith('parametry: ')) return false;
       if ((m === 'zdjęcia' || m === 'przegląd zdjęć') && isReviewed) return false;
       if (m === 'cena' && parsedPrice != null) return false;
       if (eanDirty && eanState === 'valid' && filledByEan(m)) return false;
       if (m === 'kalkulacja z prowizją' && margin.marginPct != null) return false;
       return true;
-    });
-  }, [draft.missing, isReviewed, parsedPrice, margin.marginPct, eanDirty, eanState]);
+    }).map((m) => (m === 'kalkulacja z prowizją' && calcOnSave ? 'zapis zmian (przeliczy marżę)' : m));
+    return [...contentMissing, ...rest, ...(missingParams ? [`parametry: ${missingParams}`] : [])];
+  })();
 
   const canApprove =
     draft.status === 'PENDING_APPROVAL' &&
@@ -281,6 +361,7 @@ export function QuickReviewCard({
     margin.marginPct != null &&
     remainingMissing.length === 0 &&
     eanState !== 'invalid' &&
+    !paramsInvalid &&
     !savingFields &&
     !imgBusy;
 
@@ -369,7 +450,7 @@ export function QuickReviewCard({
                   {img.url ? <img src={img.url} alt={`Zdjęcie ${n + 1}`} className="size-full object-contain" /> : null}
                   {editable && (
                     <Checkbox
-                      className="absolute top-1 right-1 bg-background"
+                      className="absolute top-1 right-1 size-6 border-2 border-neutral-700 bg-white shadow-md data-checked:border-white dark:bg-white"
                       aria-label={`Zaznacz zdjęcie ${n + 1}`}
                       checked={picked.has(img.id)}
                       disabled={!!imgBusy}
@@ -450,6 +531,29 @@ export function QuickReviewCard({
         )}
       </div>
 
+      {/* Tytuł i opis, kategoria: tylko gdy szkic ich nie ma albo łamią zasady oferty */}
+      {editable && titleOnly && content && (
+        <div className="space-y-1.5 border-t pt-3">
+          <div className="flex items-baseline justify-between">
+            <Label htmlFor={`qr-title-${draft.id}`} className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Tytuł do poprawy</Label>
+            <span className={`text-xs ${[...content.title].length > 75 ? 'text-bad' : 'text-muted-foreground'}`}>{[...content.title].length}/75</span>
+          </div>
+          <Input id={`qr-title-${draft.id}`} value={content.title} disabled={savingFields}
+            onChange={(e) => setContent({ ...content, title: e.target.value.toLocaleUpperCase('pl') })} />
+          {contentIssues.map((i) => <p key={i.message} className="text-xs text-bad">{i.message}</p>)}
+          {hasForbiddenTitleWord(content.title) && (
+            <Button type="button" size="xs" variant="outline" onClick={() => setContent({ ...content, title: withoutForbiddenWords(content.title) })}>Popraw tytuł</Button>
+          )}
+        </div>
+      )}
+      {editable && !titleOnly && (!draft.hasContent || draft.content) && (
+        <SectionEditor {...ai} heading="Tytuł i opis" facts={draft.facts} draftId={draft.id} content={content} onChange={setContent} editable={!savingFields} />
+      )}
+      {editable && !draft.category?.confirmed && (
+        <CategoryPicker heading="Kategoria Allegro" accountId={draft.accountId} draftId={draft.id} title={content?.title || draft.title || draft.facts.title || ''}
+          facts={draft.facts} value={category} onChange={(c) => { setCategory(c); setParamInputs({}); }} editable={!savingFields} />
+      )}
+
       {/* Krok 2 (Cena) i Krok 3 (EAN) */}
       <div className="grid gap-3 border-t pt-3 sm:grid-cols-2">
         <div className="space-y-1.5">
@@ -458,9 +562,13 @@ export function QuickReviewCard({
               2. Cena sprzedaży (PLN)
             </Label>
             <span className="text-xs text-muted-foreground">
-              Zakup Amazon: {draft.purchaseGross != null ? <b>{formatPLN(draft.purchaseGross)}</b> : <span className="text-warn">brak (PLN)</span>}
+              Zakup Amazon: {savedPurchase != null ? <b>{formatPLN(savedPurchase)}</b> : <span className="text-warn">brak (PLN)</span>}
             </span>
           </div>
+          {editable && savedPurchase == null && (
+            <Input aria-label="Koszt zakupu (PLN)" inputMode="decimal" value={purchaseText} disabled={savingFields}
+              placeholder="Koszt zakupu w PLN, np. 45,90" onChange={(e) => setPurchaseText(e.target.value)} />
+          )}
           <div className="flex items-center gap-2">
             <Input
               id={`qr-price-${draft.id}`}
@@ -514,28 +622,67 @@ export function QuickReviewCard({
         </div>
       </div>
 
-      {/* Pasek akcji: Zapisz cenę / EAN + Final CTA */}
+      {/* Krok 4: brakujące parametry */}
+      {defsError && (
+        <p role="alert" className="border-t pt-3 text-xs text-bad">
+          {defsError} <Button type="button" size="xs" variant="link" onClick={loadDefs}>Ponów</Button>
+        </p>
+      )}
+      {editable && paramFields.length > 0 && (
+        <div className="space-y-2 border-t pt-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">4. Brakujące parametry</p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {paramFields.map((d) => {
+              const id = `qr-param-${draft.id}-${d.id}`;
+              const field = {
+                id,
+                value: paramInputs[d.id] ?? '',
+                disabled: savingFields,
+                'aria-invalid': !!paramErrors[d.id],
+                onChange: (e: { target: { value: string } }) => { const { value } = e.target; setParamInputs((cur) => ({ ...cur, [d.id]: value })); },
+              };
+              return (
+                <div key={d.id} className="space-y-1.5">
+                  <Label htmlFor={id} className="text-xs">{d.name}{d.unit && ` (${d.unit})`}{!!d.displayedIf && <span className="text-muted-foreground"> (jeśli dotyczy)</span>}</Label>
+                  {d.type === 'dictionary' ? (
+                    <select {...field} className="h-8 w-full rounded-lg border border-input bg-background px-2 text-sm">
+                      <option value="">— wybierz —</option>
+                      {(d.dictionary ?? []).map((o) => <option key={o.id} value={o.id}>{o.value}</option>)}
+                    </select>
+                  ) : (
+                    <Input {...field} inputMode={d.type === 'string' ? undefined : 'decimal'}
+                      placeholder={!savedEan && /^(model|kod producenta)$/i.test(d.name.trim()) ? 'puste = wpisze się EAN' : undefined} />
+                  )}
+                  {paramErrors[d.id] && <p className="text-xs text-bad">{paramErrors[d.id]}</p>}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Pasek akcji: Zapisz zmiany + Final CTA */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
         <div className="text-xs text-muted-foreground">
           {remainingMissing.length > 0 ? (
             <span className="text-warn">Do uzupełnienia: {remainingMissing.join(', ')}</span>
           ) : draft.status !== 'PENDING_APPROVAL' ? (
-            <span>Status roboczy — zapisz w kreatorze, aby przesłać do decyzji.</span>
+            <span>Komplet danych. Przekaż szkic do decyzji, aby go zaakceptować.</span>
           ) : (
             <span className="text-ok">Gotowe do akceptacji (utworzy nieaktywną ofertę w Allegro).</span>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {editable && fieldsDirty && (
+          {editable && (fieldsDirty || (draft.status === 'DRAFT' && remainingMissing.length === 0)) && (
             <Button
               type="button"
               size="sm"
               variant="outline"
-              disabled={savingFields || eanState === 'invalid'}
+              disabled={savingFields || eanState === 'invalid' || paramsInvalid}
               onClick={() => void saveQuickFields()}
             >
               {savingFields && <Loader2 className="mr-1.5 size-3.5 animate-spin" />}
-              Zapisz cenę / EAN
+              {fieldsDirty ? 'Zapisz zmiany' : 'Przekaż do decyzji'}
             </Button>
           )}
           <Button

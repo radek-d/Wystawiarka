@@ -4,6 +4,7 @@ import {
   autoMatchParameters, checkParam, enforceFixedParameters, extractEanFromParams, findEanParam,
   fullyConfirmed, isValidGtin, missingRequired, normalizeGtin, normText, toAllegroParameters,
 } from './allegroParams';
+import { fieldsToFill } from './allegroParams';
 
 const color: AllegroParameter = { id: '1', name: 'Kolor', type: 'dictionary', required: true, unit: null,
   dictionary: [{ id: '1_1', value: 'czarny' }, { id: '1_2', value: 'biały' }] };
@@ -162,5 +163,16 @@ describe('autoMatchParameters & enforceFixedParameters', () => {
     expect(enforced.find((p) => p.id === '11323')).toEqual({ id: '11323', valuesIds: ['11323_1'], origin: 'template' });
     expect(enforced.find((p) => p.id === '248811')).toEqual({ id: '248811', valuesIds: ['248811_99'], origin: 'template' });
     expect(enforced.find((p) => p.id === '1')).toEqual({ id: '1', valuesIds: ['1_1'], origin: 'user' });
+  });
+});
+
+describe('fieldsToFill', () => {
+  it('pokazuje puste wymagane pola (także warunkowe) i te, o które upomniało się Allegro', () => {
+    const def = (id: string, name: string, extra = {}) => ({ id, name, type: 'string', required: false, unit: null, ...extra });
+    const defs = [def('1', 'Rodzaj', { required: true }), def('2', 'Kolor', { required: true, displayedIf: {} }), def('3', 'Zasilanie'), def('4', 'Waga'), def('5', 'Typ', { required: true })];
+    const values = [{ id: '5', values: ['x'] }];
+    expect(fieldsToFill(defs, values, null).map((d) => d.name)).toEqual(['Rodzaj', 'Kolor']);
+    expect(fieldsToFill(defs, values, 'Nie można stworzyć produktu bez podania poprawnych wartości wszystkich parametrów wymaganych: [Rodzaj, Zasilanie, Typ]').map((d) => d.name))
+      .toEqual(['Rodzaj', 'Kolor', 'Zasilanie']);
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AllegroParameter } from '../../../lib/allegroClient';
 import type { ParamValue } from '../../../lib/allegroParams';
-import { applyEanToParameters, parseBatchAmazonUrls } from '../../../lib/autoQueueHelpers';
+import { applyEanToParameters, applyParamInputs, parseBatchAmazonUrls } from '../../../lib/autoQueueHelpers';
 
 const colorDef: AllegroParameter = {
   id: '1',
@@ -84,6 +84,25 @@ describe('EAN jako Model i Kod producenta', () => {
   it('pomija pola opcjonalne', () => {
     const res = applyEanToParameters([], [eanByIdDef, optModel], '5901234123457');
     expect(res.ok && res.parameters.some((p) => p.id === 'o')).toBe(false);
+  });
+});
+
+describe('applyParamInputs', () => {
+  const age: AllegroParameter = { id: 'w', name: 'Wysokość', type: 'integer', required: true, unit: 'cm', restrictions: { min: 1, max: 100 } };
+
+  it('wpisuje poprawne wartości i zachowuje pozostałe parametry', () => {
+    const res = applyParamInputs([{ id: 'x', values: ['a'], origin: 'ai' }], [colorDef, age, eanByIdDef], [{ id: '1', value: '1_1' }, { id: 'w', value: '12' }]);
+    expect(res).toEqual({ errors: {}, parameters: [
+      { id: 'x', values: ['a'], origin: 'ai' },
+      { id: '1', valuesIds: ['1_1'], origin: 'user' },
+      { id: 'w', values: ['12'], origin: 'user' },
+    ] });
+  });
+
+  it('odrzuca wartość spoza słownika i zakresu, obcy parametr i EAN', () => {
+    const res = applyParamInputs([], [colorDef, age, eanByIdDef], [{ id: '1', value: 'zly' }, { id: 'w', value: '500' }, { id: 'obcy', value: 'a' }, { id: '225693', value: '123' }]);
+    expect(res.parameters).toEqual([]);
+    expect(Object.keys(res.errors).sort()).toEqual(['1', '225693', 'obcy', 'w']);
   });
 });
 

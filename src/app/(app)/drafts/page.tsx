@@ -2,10 +2,12 @@ import type { Metadata } from 'next';
 import { getWorkspace } from '@/lib/accounts';
 import { extractEanFromParams, type ParamValue } from '@/lib/allegroParams';
 import { parseAutoQueue } from '@/lib/autoQueueHelpers';
+import { validateOfferContent, type OfferContent, type ProductFacts } from '@/lib/offerContent';
 import { eanConflictText, storedEanConflict } from '@/lib/eanCatalog';
 import { chatgptState } from '@/lib/chatgptClient';
 import { activeServerAiProvider } from '@/lib/geminiClient';
 import { safeHttpsUrl } from '@/lib/safeUrl';
+import { QUICK_REVIEW_STATUSES } from '@/lib/status';
 import { supabaseServer } from '@/lib/supabase';
 import { EmptyState } from '@/components/common';
 import { DraftsQueue, type QueueRow } from './DraftsQueue';
@@ -29,7 +31,7 @@ export default async function DraftsPage() {
   const sb = await supabaseServer();
   const [{ data: drafts }, chatgpt] = await Promise.all([
     sb.from('drafts')
-      .select('id, status, title, content, category_id, category_name, category_confirmed, parameters, source_data, price_gross, purchase_gross, calculation, image_set_version, allegro_offer_id, last_error, updated_at, created_at, amazon_url, created_by, profiles!drafts_created_by_fkey(full_name, email)')
+      .select('id, status, title, content, category_id, category_name, category_path, category_confirmed, parameters, source_data, price_gross, purchase_gross, calculation, image_set_version, allegro_offer_id, last_error, updated_at, created_at, amazon_url, created_by, profiles!drafts_created_by_fkey(full_name, email)')
       .eq('allegro_account_id', current.id)
       .order('updated_at', { ascending: false })
       .limit(200),
@@ -68,10 +70,14 @@ export default async function DraftsPage() {
     const ean = extractEanFromParams(params);
     const conflict = storedEanConflict(d.source_data, ean, d.category_id);
     const missingParams = (d.source_data as { missingParams?: unknown } | null)?.missingParams;
+    const facts = (d.source_data ?? {}) as ProductFacts;
+    const content = d.content as OfferContent | null;
+    // Te same zasady sprawdza serwer przed utworzeniem oferty; tu widać je przed akceptacją.
+    const contentIssues = content && QUICK_REVIEW_STATUSES.has(d.status) ? validateOfferContent(content, { brand: typeof facts.brand === 'string' ? facts.brand : null }) : [];
     const missing = [
       !d.title && 'tytuł',
-      d.title && [...d.title].length > 75 && 'tytuł do 75 znaków',
-      !d.content && 'opis',
+      !content && 'opis',
+      contentIssues.length > 0 && `treść: ${contentIssues.map((i) => i.message).join('; ')}`,
       !d.category_id && 'kategoria',
       d.category_id && !d.category_confirmed && 'zatwierdzenie kategorii',
       !d.price_gross && 'cena',
@@ -87,7 +93,7 @@ export default async function DraftsPage() {
       id: d.id,
       status: d.status,
       title: d.title,
-      category: d.category_name,
+      categoryName: d.category_name,
       price: d.price_gross != null ? Number(d.price_gross) : null,
       purchaseGross: d.purchase_gross != null ? Number(d.purchase_gross) : null,
       marginPct: calc?.result?.marginPct ?? null,
@@ -102,6 +108,13 @@ export default async function DraftsPage() {
       author: author?.full_name || author?.email || '—',
       amazonUrl: d.amazon_url,
       ean,
+      category: d.category_id ? { id: d.category_id, name: d.category_name ?? '', path: d.category_path ?? '', confirmed: d.category_confirmed } : null,
+      parameters: params,
+      hasContent: !!content,
+      // Treść i dane produktu tylko tam, gdzie jest coś do poprawienia w szybkiej weryfikacji.
+      content: contentIssues.length ? content : null,
+      facts: !content || contentIssues.length || !d.category_confirmed
+        ? { title: facts.title, brand: facts.brand, bullets: facts.bullets, description: facts.description, specs: facts.specs, notes: facts.notes } : {},
       eanConflict: conflict ? eanConflictText(conflict) : null,
       amazonGallery: extractGallery(d.source_data),
       autoQueue: parseAutoQueue(d.source_data),

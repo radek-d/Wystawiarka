@@ -17,8 +17,8 @@ const EMPTY: OfferContent = {
 
 export type ChatgptState = 'unconfigured' | 'disconnected' | 'ready';
 
-export function SectionEditor({ aiEnabled, aiProvider, chatgpt, facts, draftId, content, onChange, editable }: {
-  aiEnabled: boolean; aiProvider?: 'claude' | 'gemini' | null; chatgpt: ChatgptState; facts: ProductFacts; draftId: string | null; content: OfferContent | null; onChange: (c: OfferContent) => void; editable: boolean;
+export function SectionEditor({ aiEnabled, aiProvider, chatgpt, facts, draftId, content, onChange, editable, heading = '2. Tytuł i opis' }: {
+  aiEnabled: boolean; aiProvider?: 'claude' | 'gemini' | null; chatgpt: ChatgptState; facts: ProductFacts; draftId: string | null; content: OfferContent | null; onChange: (c: OfferContent) => void; editable: boolean; heading?: string;
 }) {
   const [busy, setBusy] = useState<null | 'generate' | 'chatgpt'>(null);
   const { status: helper } = useHelperStatus();
@@ -77,7 +77,7 @@ export function SectionEditor({ aiEnabled, aiProvider, chatgpt, facts, draftId, 
   return (
     <section className="space-y-3 rounded-xl border bg-background p-4" aria-labelledby="content-h">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 id="content-h" className="mr-auto font-medium">2. Tytuł i opis</h2>
+        <h2 id="content-h" className="mr-auto font-medium">{heading}</h2>
         {/* Trybem głównym jest Claude Chat na koncie użytkownika; generowanie przez API tylko gdy skonfigurowano klucz. */}
         <Button size="sm" variant={aiEnabled || planReady ? 'outline' : 'default'} onClick={copyPrompt} disabled={!editable}>Kopiuj prompt do Claude Chat</Button>
         <Button size="sm" variant="outline" onClick={() => setPaste(paste === null ? '' : null)} disabled={!editable}>Wklej wynik z czatu</Button>

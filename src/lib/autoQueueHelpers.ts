@@ -71,6 +71,25 @@ export function applyEanToParameters(
   return { ok: true, parameters: mirrorEanToModelFields([...rest, { id: eanId, values: [ean], origin: 'user' }], defs, ean, prevEan), ean };
 }
 
+/** Wpisuje parametry z szybkiej weryfikacji (`value`: ID ze słownika albo tekst). Błędne pomija i zwraca ich opis. EAN ma osobną ścieżkę z kontrolą kodu. */
+export function applyParamInputs(
+  params: ParamValue[],
+  defs: AllegroParameter[],
+  inputs: { id: string; value: string }[],
+): { parameters: ParamValue[]; errors: Record<string, string> } {
+  const eanId = findEanParam(defs)?.id;
+  const errors: Record<string, string> = {};
+  let parameters = params;
+  for (const { id, value } of inputs) {
+    const def = defs.find((d) => d.id === id && d.id !== eanId);
+    if (!def) { errors[id] = 'Tego parametru nie ma w kategorii szkicu'; continue; }
+    const checked = checkParam(def, def.type === 'dictionary' ? { valueId: value } : { value });
+    if (!checked.ok) { errors[id] = checked.error; continue; }
+    parameters = [...parameters.filter((p) => p.id !== id), { ...checked.value, origin: 'user' }];
+  }
+  return { parameters, errors };
+}
+
 export type AutoQueueMeta = {
   state: 'queued' | 'running' | 'ready' | 'error';
   step: string;

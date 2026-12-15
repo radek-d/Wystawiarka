@@ -13,9 +13,9 @@ export type PickedCategory = { id: string; name: string; path: string; confirmed
 type Suggestion = { id: string; name: string; path: string; reason: string | null };
 type Node = { id: string; name: string; leaf: boolean };
 
-export function CategoryPicker({ accountId, draftId, title, facts, value, onChange, editable }: {
+export function CategoryPicker({ accountId, draftId, title, facts, value, onChange, editable, heading = '3. Kategoria Allegro' }: {
   accountId: string; draftId: string | null; title: string; facts: ProductFacts;
-  value: PickedCategory | null; onChange: (v: PickedCategory | null) => void; editable: boolean;
+  value: PickedCategory | null; onChange: (v: PickedCategory | null) => void; editable: boolean; heading?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +52,7 @@ export function CategoryPicker({ accountId, draftId, title, facts, value, onChan
 
   return (
     <section className="space-y-3 rounded-xl border bg-background p-4" aria-labelledby="cat-h">
-      <h2 id="cat-h" className="font-medium">3. Kategoria Allegro</h2>
+      <h2 id="cat-h" className="font-medium">{heading}</h2>
       {value ? (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border p-2 text-sm">
           <div className="min-w-0 flex-1">

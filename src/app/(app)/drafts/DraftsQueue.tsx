@@ -6,10 +6,13 @@ import { ChevronDown, ChevronUp, Loader2, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { ConfirmDialog, DraftStatus, EmptyState, Pill } from '@/components/common';
-import { APPROVE_LIMIT, DRAFT_STATUS } from '@/lib/status';
+import { APPROVE_LIMIT, DRAFT_STATUS, QUICK_REVIEW_STATUSES } from '@/lib/status';
 import { formatPct, formatPLN } from '@/lib/pricingCalculator';
 import { safeHttpsUrl } from '@/lib/safeUrl';
 import { approveDrafts, checkAllegroState, deleteDrafts, returnForFix, type ItemResult } from './actions';
+import type { PickedCategory } from '@/components/lister/CategoryPicker';
+import type { ParamValue } from '@/lib/allegroParams';
+import type { OfferContent, ProductFacts } from '@/lib/offerContent';
 import type { AutoQueueMeta } from '@/lib/autoQueueHelpers';
 import { AutoQueuePanel, useAutoQueueRunner } from './AutoQueuePanel';
 import { QuickReviewCard } from './QuickReviewCard';
@@ -19,7 +22,7 @@ export type QueueRow = {
   id: string;
   status: string;
   title: string | null;
-  category: string | null;
+  categoryName: string | null;
   price: number | null;
   purchaseGross: number | null;
   marginPct: number | null;
@@ -34,6 +37,11 @@ export type QueueRow = {
   author: string;
   amazonUrl: string | null;
   ean: string;
+  category: PickedCategory | null;
+  hasContent: boolean;
+  content: OfferContent | null;
+  facts: ProductFacts;
+  parameters: ParamValue[];
   eanConflict: string | null;
   amazonGallery: string[];
   autoQueue: AutoQueueMeta | null;
@@ -52,8 +60,6 @@ const TABS = [
 ] as const;
 
 const REASONS = { images: 'Zdjęcia', category: 'Kategoria', parameters: 'Parametry', price: 'Cena', content: 'Treść opisu', other: 'Inne' } as const;
-
-const QUICK_REVIEW_STATUSES = new Set(['PENDING_APPROVAL', 'DRAFT', 'NEEDS_FIX', 'ERROR']);
 
 const many = (rows: QueueRow[] | null) => (rows?.length ?? 0) > 1;
 
@@ -211,7 +217,7 @@ export function DraftsQueue({
                       </div>
                       <p className="text-xs text-muted-foreground">
                         {account.name} · {r.author} · {new Date(r.updatedAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}
-                        {r.category && <> · {r.category}</>}
+                        {r.categoryName && <> · {r.categoryName}</>}
                         {amazonHref && <> · <a href={amazonHref} target="_blank" rel="noreferrer" className="underline">Amazon</a></>}
                       </p>
                       <div className="flex flex-wrap gap-2 text-xs">
@@ -236,7 +242,7 @@ export function DraftsQueue({
                           onClick={() => toggleExpand(r.id)}
                           aria-expanded={isExpanded}
                         >
-                          {r.eanConflict ? 'Popraw EAN' : 'Szybka weryfikacja (Zdjęcia · Cena · EAN)'}
+                          {r.eanConflict ? 'Popraw EAN' : 'Szybka weryfikacja'}
                           {isExpanded ? <ChevronUp className="ml-1 size-3.5" /> : <ChevronDown className="ml-1 size-3.5" />}
                         </Button>
                       )}
@@ -272,6 +278,9 @@ export function DraftsQueue({
 
                   {isExpanded && (
                     <QuickReviewCard
+                      // Gdy automat lub inna karta uzupełni szkic, formularz wczytuje się od nowa z aktualnych danych.
+                      key={`${r.hasContent}:${!!r.content}:${r.category?.id}:${r.category?.confirmed}:${r.autoQueue?.state}`}
+                      ai={{ aiEnabled, aiProvider, chatgpt }}
                       draft={{
                         id: r.id,
                         status: r.status,
@@ -286,6 +295,13 @@ export function DraftsQueue({
                         missing: r.missing,
                         updatedAt: r.updatedAt,
                         ean: r.ean,
+                        accountId: account.id,
+                        category: r.category,
+                        hasContent: r.hasContent,
+                        content: r.content,
+                        facts: r.facts,
+                        lastError: r.lastError,
+                        parameters: r.parameters,
                         amazonGallery: r.amazonGallery,
                       }}
                       onApprove={(fresh) => {
@@ -335,7 +351,7 @@ export function DraftsQueue({
           {approving?.map((r) => (
             <li key={r.id} className="rounded border p-2">
               <p className="font-medium">{r.title}</p>
-              <p className="text-xs text-muted-foreground">{r.category} · {r.price != null && formatPLN(r.price)} · marża {formatPct(r.marginPct)} · {r.imageCount} zdj. (przejrzane)</p>
+              <p className="text-xs text-muted-foreground">{r.categoryName} · {r.price != null && formatPLN(r.price)} · marża {formatPct(r.marginPct)} · {r.imageCount} zdj. (przejrzane)</p>
               {r.meetsThreshold === false && <p className="text-xs text-bad">Marża poniżej progu {r.requiredMarginPct}% lub zarobek na czysto poniżej 10 zł</p>}
             </li>
           ))}

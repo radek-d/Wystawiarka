@@ -25,5 +25,8 @@ export const TONE_CLASS: Record<Tone, string> = {
 
 export const ROLE_LABEL = { manager: 'Szefostwo', admin: 'Administrator', employee: 'Pracownica' } as const;
 
+/** Szkice, które można jeszcze poprawiać w szybkiej weryfikacji. */
+export const QUICK_REVIEW_STATUSES = new Set(['PENDING_APPROVAL', 'DRAFT', 'NEEDS_FIX', 'ERROR']);
+
 /** Tyle szkiców można zaakceptować naraz: każdy to do 16 zdjęć wysyłanych do Allegro, a akcja serwera ma ograniczony czas. */
 export const APPROVE_LIMIT = 10;

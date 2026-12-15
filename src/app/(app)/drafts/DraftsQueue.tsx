@@ -119,10 +119,10 @@ export function DraftsQueue({
               const aq = runner.liveStages[r.id] ?? r.autoQueue;
               const isQuickReviewable = QUICK_REVIEW_STATUSES.has(r.status);
               const isExpanded = isQuickReviewable && expanded.has(r.id);
-              const canRetryAuto = !!amazonHref && !!aq && (aq.state === 'queued' || aq.state === 'error') && runner.activeDraftId !== r.id;
+              const canRetryAuto = !!amazonHref && !!aq && (aq.state === 'queued' || aq.state === 'error') && !runner.activeIds.includes(r.id);
 
               return (
-                <li key={r.id} className="rounded-xl border bg-background p-3">
+                <li key={r.id} id={`draft-${r.id}`} className="scroll-mt-4 rounded-xl border bg-background p-3">
                   <div className="flex flex-wrap items-start gap-3">
                     {r.status === 'PENDING_APPROVAL' && (
                       <input type="checkbox" className="mt-1 size-4" aria-label={`Zaznacz ${r.title ?? 'szkic'}`} disabled={!ready(r)}
@@ -248,6 +248,14 @@ export function DraftsQueue({
           setSelected(new Set());
           const ok = out.filter((x) => x.ok).length;
           if (ok) toast.success(`Zaakceptowano ${ok} z ${out.length}`);
+          // Po wystawieniu jednego szkicu z szybkiej weryfikacji od razu otwieramy następny gotowy do sprawdzenia.
+          if (list.length === 1 && out[0]?.ok) {
+            const idx = visible.findIndex((x) => x.id === list[0].id);
+            const next = [...visible.slice(idx + 1), ...visible.slice(0, Math.max(idx, 0))]
+              .find((x) => x.id !== list[0].id && QUICK_REVIEW_STATUSES.has(x.status) && !results[x.id]?.ok);
+            setExpanded(next ? new Set([next.id]) : new Set());
+            if (next) setTimeout(() => document.getElementById(`draft-${next.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
+          }
           if (ok < out.length) toast.error(`${out.length - ok} szkiców wymaga uwagi — szczegóły przy pozycjach`);
           router.refresh();
           return null;

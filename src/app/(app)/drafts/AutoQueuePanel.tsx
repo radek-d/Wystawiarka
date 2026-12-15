@@ -15,8 +15,14 @@ import { daysBetween, parseDeliveryDate } from '@/lib/amazonDelivery';
 import { parseBatchAmazonUrls } from '@/lib/autoQueueHelpers';
 import type { AmazonLink, AmazonProduct } from '@/lib/amazonSource';
 import type { ProductFacts } from '@/lib/offerContent';
-import { draftImages, saveDraft } from '@/app/(app)/lister/actions';
-import { createQueuedDrafts, saveAmazonDelivery, updateAutoQueueStage } from './actions';
+import type { draftImages, saveDraft } from '@/app/(app)/lister/actions';
+import type { createQueuedDrafts } from './actions';
+
+// Zapisy kolejki przez zwykłe zapytania HTTP (nie akcje serwera), żeby trwający wsad nie wstrzymywał przełączania stron.
+type Ret<F extends (...a: never[]) => unknown> = Awaited<ReturnType<F>>;
+const queueCall = <T,>(op: 'stage' | 'images' | 'save' | 'create' | 'delivery', input: unknown) => api<T>('/api/drafts/queue', { json: { op, input } });
+/** Tyle linków wsad przerabia naraz. */
+const PARALLEL = 2;
 
 export type AutoQueueMeta = {
   state: 'queued' | 'running' | 'ready' | 'error';
@@ -41,6 +47,8 @@ export type AutoQueueRunner = {
   aiReady: boolean;
   running: boolean;
   activeDraftId: string | null;
+  /** Szkice przetwarzane teraz (kolejka pracuje na PARALLEL pozycjach naraz). */
+  activeIds: string[];
   liveStages: Record<string, AutoQueueMeta>;
   remainingCount: number;
   enqueueUrls: (rawText: string) => Promise<{ ok: boolean; created: number; skipped: number }>;
@@ -70,7 +78,8 @@ export function useAutoQueueRunner(opts: {
   const { status: helperStatus } = useHelperStatus();
   const [extensionActive, setExtensionActive] = useState(false);
   const [running, setRunning] = useState(false);
-  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+  const [activeIds, setActiveIds] = useState<string[]>([]);
+  const activeDraftId = activeIds[0] ?? null;
   const [liveStages, setLiveStages] = useState<Record<string, AutoQueueMeta>>({});
   const [remainingCount, setRemainingCount] = useState(0);
 
@@ -124,12 +133,7 @@ export function useAutoQueueRunner(opts: {
     const step = meta.step.slice(0, 200);
     const error = meta.error ? meta.error.slice(0, 500) : null;
     setLiveStages((prev) => ({ ...prev, [draftId]: { ...meta, step, error } }));
-    await updateAutoQueueStage({
-      draftId,
-      state: meta.state,
-      step,
-      error,
-    }).catch(() => {});
+    await queueCall('stage', { draftId, state: meta.state, step, error }).catch(() => {});
   }, []);
 
   /**
@@ -160,7 +164,7 @@ export function useAutoQueueRunner(opts: {
     }
     let added = 0;
     if (matching.length) {
-      const res = await createQueuedDrafts({ accountId: opts.accountId, urls: matching.map((m) => m.url), skipExisting: true });
+      const res = await queueCall<Ret<typeof createQueuedDrafts>>('create', { accountId: opts.accountId, urls: matching.map((m) => m.url), skipExisting: true });
       if (res.ok) {
         for (const it of res.items) {
           setLiveStages((prev) => ({ ...prev, [it.draftId]: { state: 'queued', step: 'Wariant — oczekuje w kolejce' } }));
@@ -215,7 +219,7 @@ export function useAutoQueueRunner(opts: {
       // 2/5 Wgrywanie zdjęć (tylko gdy szkic nie ma jeszcze zdjęć)
       await setStage(draftId, { state: 'running', step: '2/5 Wgrywanie zdjęć…' });
       if (product.images.length > 0) {
-        const currentImgs = await draftImages(draftId).catch(() => ({ images: [] }));
+        const currentImgs = await queueCall<Ret<typeof draftImages>>('images', draftId).catch(() => ({ images: [] }));
         if (currentImgs.images.length === 0) {
           await api(`/api/drafts/${draftId}/images`, {
             json: { sourceUrls: product.images.slice(0, 8) },
@@ -247,7 +251,7 @@ export function useAutoQueueRunner(opts: {
       ]);
 
       if (offerRes.status === 'insufficient_data') {
-        await saveDraft({
+        await queueCall<Ret<typeof saveDraft>>('save', {
           draftId,
           expectedAccountId: opts.accountId,
           submit: false,
@@ -312,7 +316,7 @@ export function useAutoQueueRunner(opts: {
         ? `Gotowe — brak kosztu w PLN (Amazon: ${product.currency})`
         : 'Gotowe do weryfikacji (Zdjęcia + Cena + EAN)';
 
-      const saved = await saveDraft({
+      const saved = await queueCall<Ret<typeof saveDraft>>('save', {
         draftId,
         expectedAccountId: opts.accountId,
         submit: true,
@@ -344,7 +348,7 @@ export function useAutoQueueRunner(opts: {
           [draftId]: { state: 'ready', step: readyStep, error: nonPlnNote },
         }));
         // Termin dostawy z amazon.pl zapisujemy od razu (z niego wynika czas wysyłki w Allegro).
-        if (product.deliveryText !== undefined) await saveAmazonDelivery({ draftId, deliveryText: product.deliveryText ?? null }).catch(() => {});
+        if (product.deliveryText !== undefined) await queueCall('delivery', { draftId, deliveryText: product.deliveryText?.slice(0, 300) ?? null }).catch(() => {});
         if (!variant && product.variants?.length) {
           seenAsinsRef.current.add(link.asin);
           const note = await queueVariants(draftId, product).catch((e) => `Warianty: błąd sprawdzania (${describeError(e, 'nieznany')})`);
@@ -368,15 +372,22 @@ export function useAutoQueueRunner(opts: {
     stopRef.current = false;
     setRunning(true);
     try {
-      while (queueRef.current.length > 0 && !stopRef.current) {
-        const next = queueRef.current.shift()!;
-        setRemainingCount(queueRef.current.length);
-        setActiveDraftId(next.draftId);
-        await runDraftPipeline(next);
-      }
+      const worker = async () => {
+        while (queueRef.current.length > 0 && !stopRef.current) {
+          const next = queueRef.current.shift()!;
+          setRemainingCount(queueRef.current.length);
+          setActiveIds((ids) => [...ids, next.draftId]);
+          try {
+            await runDraftPipeline(next);
+          } finally {
+            setActiveIds((ids) => ids.filter((x) => x !== next.draftId));
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: PARALLEL }, worker));
     } finally {
       processingRef.current = false;
-      setActiveDraftId(null);
+      setActiveIds([]);
       setRemainingCount(queueRef.current.length);
       setRunning(false);
     }
@@ -388,7 +399,7 @@ export function useAutoQueueRunner(opts: {
       toast.error('Nie znaleziono poprawnych linków produktów Amazon (wymagany ASIN).');
       return { ok: false, created: 0, skipped: parsed.invalid.length };
     }
-    const res = await createQueuedDrafts({
+    const res = await queueCall<Ret<typeof createQueuedDrafts>>('create', {
       accountId: opts.accountId,
       urls: parsed.valid.map((v) => v.url),
     });
@@ -418,7 +429,7 @@ export function useAutoQueueRunner(opts: {
   }, [drainQueue, opts.accountId, router]);
 
   const retryDraft = useCallback(async (draftId: string, url: string) => {
-    if (activeDraftId === draftId || queueRef.current.some((q) => q.draftId === draftId)) {
+    if (activeIds.includes(draftId) || queueRef.current.some((q) => q.draftId === draftId)) {
       return;
     }
     setLiveStages((prev) => ({
@@ -428,13 +439,13 @@ export function useAutoQueueRunner(opts: {
     queueRef.current.push({ draftId, url });
     setRemainingCount(queueRef.current.length);
     void drainQueue();
-  }, [activeDraftId, drainQueue]);
+  }, [activeIds, drainQueue]);
 
   const stopQueue = useCallback(() => {
     stopRef.current = true;
     queueRef.current = [];
     setRemainingCount(0);
-    toast.info('Zatrzymywanie kolejki po zakończeniu bieżącego szkicu…');
+    toast.info('Zatrzymywanie kolejki po zakończeniu bieżących szkiców…');
   }, []);
 
   return {
@@ -443,6 +454,7 @@ export function useAutoQueueRunner(opts: {
     aiReady,
     running,
     activeDraftId,
+    activeIds,
     liveStages,
     remainingCount,
     enqueueUrls,

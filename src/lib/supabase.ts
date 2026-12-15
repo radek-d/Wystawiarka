@@ -51,6 +51,8 @@ export type Session = {
   role: 'manager' | 'admin' | 'employee' | null;
   fullAccess: boolean;
   accountIds: string[];
+  /** Konta Allegro użytkownika (kolejność przełącznika). */
+  accounts: { id: string; code: string; name: string; environment: 'sandbox' | 'production' }[];
 };
 
 /** Bieżący użytkownik z rolą i listą kont Allegro, do których ma dostęp. */
@@ -59,17 +61,18 @@ export const getSession = cache(async (): Promise<Session | null> => {
   const { data } = await sb.auth.getClaims();
   const userId = data?.claims?.sub;
   if (!userId) return null;
-  const [{ data: m }, { data: acc }] = await Promise.all([
-    sb.from('team_memberships').select('role').eq('user_id', userId).maybeSingle(),
-    sb.from('account_access').select('allegro_account_id').eq('user_id', userId),
-  ]);
-  const role = (m?.role ?? null) as Session['role'];
+  // Rola i konta w jednym zapytaniu (funkcja my_workspace, z regułami RLS).
+  const { data: ws } = await sb.rpc('my_workspace');
+  const w = (ws ?? {}) as { role?: Session['role']; accounts?: Session['accounts'] };
+  const role = w.role ?? null;
+  const accounts = role ? w.accounts ?? [] : [];
   return {
     userId,
     email: data.claims.email as string | undefined,
     role,
     fullAccess: role === 'manager' || role === 'admin',
-    accountIds: role ? (acc ?? []).map((a) => a.allegro_account_id) : [],
+    accountIds: accounts.map((a) => a.id),
+    accounts,
   };
 });
 

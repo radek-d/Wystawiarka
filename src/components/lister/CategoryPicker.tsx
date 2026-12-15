@@ -33,12 +33,15 @@ export function CategoryPicker({ accountId, draftId, title, facts, value, onChan
     const r = await api<{ suggestions: Suggestion[]; ai: boolean }>('/api/ai/suggest-categories',
       { json: { account: accountId, title, details: factsToText(facts).slice(0, 3500), draftId } });
     setSuggestions(r.suggestions);
+    // Decyzja 15.12.2026: kategoria wybrana przez AI (zweryfikowana w Allegro) jest od razu zatwierdzona; pracownik może ją zmienić.
+    const top = r.ai ? r.suggestions[0] : undefined;
+    if (top) onChange({ id: top.id, name: top.name, path: top.path, confirmed: true });
   });
 
   const pickId = (id: string) => wrap(async () => {
     const r = await api<{ category: { id: string; name: string; path: string; leaf: boolean } }>(`/api/allegro/categories?account=${accountId}&id=${encodeURIComponent(id)}`);
     if (!r.category.leaf) { setError(`„${r.category.path}” nie jest kategorią najniższego poziomu — wybierz podkategorię.`); return; }
-    onChange({ id: r.category.id, name: r.category.name, path: r.category.path, confirmed: false });
+    onChange({ id: r.category.id, name: r.category.name, path: r.category.path, confirmed: true });
   });
 
   const openTree = (node?: Node, trail: Node[] = []) => wrap(async () => {
@@ -88,7 +91,7 @@ export function CategoryPicker({ accountId, draftId, title, facts, value, onChan
                     <p className="text-xs text-muted-foreground">{s.path}</p>
                     {s.reason && <p className="mt-0.5 text-xs">{s.reason}</p>}
                   </div>
-                  <Button size="xs" variant="outline" onClick={() => onChange({ id: s.id, name: s.name, path: s.path, confirmed: false })}>Wybierz</Button>
+                  <Button size="xs" variant="outline" onClick={() => onChange({ id: s.id, name: s.name, path: s.path, confirmed: true })}>Wybierz</Button>
                 </li>
               ))}
             </ul>

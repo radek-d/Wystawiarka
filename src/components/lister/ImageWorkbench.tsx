@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Missing, Pill } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
 import { confirmImages, draftImages } from '@/app/(app)/lister/actions';
+import { amazonThumb } from '@/lib/safeUrl';
 
 const ImageEditor = dynamic(() => import('./ImageEditor').then((m) => m.ImageEditor), { ssr: false });
 
@@ -148,7 +149,7 @@ export function ImageWorkbench({ draftId, ensureDraft, gallery, editable }: {
                     className="relative aspect-square overflow-hidden rounded border bg-muted disabled:opacity-40 focus-visible:ring-3 focus-visible:ring-ring/50"
                     onClick={() => run('add', (id) => api(`/api/drafts/${id}/images`, { json: { sourceUrl: src } }))}>
                     {/* eslint-disable-next-line @next/next/no-img-element -- podgląd z serwera Amazon */}
-                    <img src={src} alt="" className="size-full object-contain" loading="lazy" referrerPolicy="no-referrer" />
+                    <img src={amazonThumb(src)} alt="" className="size-full object-contain" loading="lazy" referrerPolicy="no-referrer" />
                   </button>
                 ))}
               </div>

@@ -14,6 +14,7 @@ import { isValidGtin, normalizeGtin } from '@/lib/allegroParams';
 import { formatPct, formatPLN } from '@/lib/pricingCalculator';
 import { confirmImages, draftImages } from '@/app/(app)/lister/actions';
 import { eanInCatalog, setDraftQuickFields } from './actions';
+import { amazonThumb } from '@/lib/safeUrl';
 
 const ImageEditor = dynamic(() => import('@/components/lister/ImageEditor').then((m) => m.ImageEditor), { ssr: false });
 
@@ -430,7 +431,7 @@ export function QuickReviewCard({
                   onClick={() => runImageOp('add', () => api(`/api/drafts/${draft.id}/images`, { json: { sourceUrl: src } }))}
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element -- podgląd z serwerów Amazon */}
-                  <img src={src} alt="" className="size-full object-contain" loading="lazy" referrerPolicy="no-referrer" />
+                  <img src={amazonThumb(src)} alt="" className="size-full object-contain" loading="lazy" referrerPolicy="no-referrer" />
                 </button>
               ))}
             </div>

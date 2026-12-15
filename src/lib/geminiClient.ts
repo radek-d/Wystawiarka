@@ -68,18 +68,18 @@ export function mapGeminiError(e: unknown): never {
 
 /** Model główny przeciążony, z wyczerpanym limitem albo zbyt wolny: przechodzimy na model zapasowy. */
 function isTransientOverload(e: unknown): boolean {
-  const err = e as { status?: number; statusCode?: number; message?: string } | null;
+  const err = e as { status?: number; statusCode?: number; message?: string; name?: string } | null;
   const status = typeof err?.status === 'number' ? err.status : err?.statusCode;
+  if (/RequestTimeoutError|RequestAbortedError|ConnectionError/.test(String(err?.name))) return true;
   return status === 429 || status === 503 || status === 504
-    || /UNAVAILABLE|OVERLOADED|service_unavailable|high demand|RESOURCE_EXHAUSTED|rate limit|GEMINI_TIMEOUT/i.test(String(err?.message ?? ''));
+    || /UNAVAILABLE|OVERLOADED|service_unavailable|high demand|RESOURCE_EXHAUSTED|rate limit|timeout|timed out|abort/i.test(String(err?.message ?? ''));
 }
 
-/** Limit czasu jednej próby z modelem, który ma model zapasowy: zostaje czas na zapasowy przed limitem funkcji Vercel. */
-const PRIMARY_TIMEOUT_MS = 60_000;
-const withTimeout = <T,>(p: Promise<T>, ms: number) => Promise.race([
-  p,
-  new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`GEMINI_TIMEOUT po ${ms / 1000} s`)), ms)),
-]);
+/**
+ * Model główny z zapasowym: jedna próba, najwyżej 60 s, bez ponowień SDK (domyślnie SDK ponawia 429/5xx
+ * i czeka), żeby po błędzie lub braku odpowiedzi zdążyć z modelem zapasowym przed limitem funkcji Vercel.
+ */
+const PRIMARY_REQUEST = { timeout_ms: 60_000, retries: { strategy: 'none' as const } };
 
 type RunGeminiOpts<T extends z.ZodType> = {
   kind: AiKind;
@@ -113,7 +113,7 @@ export async function runGeminiJob<T extends z.ZodType>(
   const schema = jsonSchemaOf(o.schema);
   let activeModel = o.model;
   let activeModelTag = modelTag;
-  const callModel = (model: string) => {
+  const callModel = (model: string, primary = false) => {
     const generationConfig: { max_output_tokens: number; thinking_level?: 'low' } = {
       max_output_tokens: Math.max(o.maxTokens, 4096),
     };
@@ -131,12 +131,12 @@ export async function runGeminiJob<T extends z.ZodType>(
         mime_type: 'application/json',
         schema,
       },
-    });
+    }, primary ? PRIMARY_REQUEST : undefined);
   };
 
   let res;
   try {
-    res = o.fallbackModel && o.fallbackModel !== activeModel ? await withTimeout(callModel(activeModel), PRIMARY_TIMEOUT_MS) : await callModel(activeModel);
+    res = await callModel(activeModel, !!o.fallbackModel && o.fallbackModel !== activeModel);
   } catch (e) {
     if (o.fallbackModel && o.fallbackModel !== activeModel && isTransientOverload(e)) {
       activeModel = o.fallbackModel;

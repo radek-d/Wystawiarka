@@ -6,7 +6,7 @@ import { CheckCheck, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ALERT_TYPES, type Alert } from '@/lib/alerts';
 import { Pill } from '@/components/common';
-import { PriceButton, RejectButton } from '@/components/PriceChange';
+import { KeepPriceButton, PriceButton, RejectButton } from '@/components/PriceChange';
 import { Button } from '@/components/ui/button';
 import { ALERTS_CHANGED } from '@/components/useUnreadAlerts';
 import { cn } from '@/lib/utils';
@@ -71,7 +71,8 @@ export function AlertsList({ rows, accountId, web }: { rows: Alert[]; accountId:
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {a.price && <PriceButton offerId={a.price.offerRowId} label="Sprawdź i zmień cenę" />}
+                {a.price?.keep != null && <KeepPriceButton offerId={a.price.offerRowId} price={a.price.keep} />}
+                {a.price && <PriceButton offerId={a.price.offerRowId} label="Sprawdź i zmień cenę" variant={a.price.keep != null ? 'outline' : 'default'} />}
                 {a.price?.proposal?.status === 'open' && <RejectButton proposalId={a.price.proposal.id} title={a.title} />}
                 {a.draftId && <Link href={`/lister?draft=${a.draftId}`} className="text-sm underline">Otwórz szkic</Link>}
                 {!a.read && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void mark([a], true)}>Przeczytane</Button>}

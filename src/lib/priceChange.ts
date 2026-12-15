@@ -13,6 +13,8 @@ export type PriceQuote = { marginPct: number | null; profitNet: number; commissi
 export type PriceOffer = {
   id: string; allegroOfferId: string; title: string; accountName: string; legacy: boolean;
   currentPrice: number; purchaseGross: number | null; costReadAt: string | null; costStale: boolean; now: PriceQuote | null;
+  /** Cenę ustawiono w Allegro poza Wystawiarką; from to cena sprzed zmiany, jeśli ją znamy. */
+  manual: { from: number | null } | null;
 };
 export type PriceDialogData = { offer: PriceOffer; pairs: PriceOffer[]; suggested: number | null; fullAccess: boolean };
 export type ApproveInput = { price: number; items: { id: string; currentPrice: number; purchaseGross: number }[]; legacyConsent: boolean; acceptBelow: boolean };
@@ -20,9 +22,9 @@ export type ApproveResult = { ok: boolean; error?: string; reload?: boolean; res
 
 type Row = {
   id: string; allegro_account_id: string; allegro_offer_id: string; title: string | null; category_id: string | null; draft_id: string | null;
-  product_id: string | null; amazon_url: string | null; status: string | null;
+  product_id: string | null; amazon_url: string | null; status: string | null; price_gross: number | null;
 };
-const ROW = 'id, allegro_account_id, allegro_offer_id, title, category_id, draft_id, product_id, amazon_url, status';
+const ROW = 'id, allegro_account_id, allegro_offer_id, title, category_id, draft_id, product_id, amazon_url, status, price_gross';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const differs = (a: number, b: number) => Math.abs(a - b) >= 0.005;
 const accountName = (s: Session, id: string) => s.accounts.find((a) => a.id === id)?.name ?? '—';
@@ -80,9 +82,17 @@ async function reconcile(r: Row, current: number) {
 async function describe(s: Session, r: Row): Promise<PriceOffer> {
   const [currentPrice, c] = await Promise.all([livePrice(r), cost(r)]);
   await reconcile(r, currentPrice);
+  const admin = supabaseAdmin();
+  // Zmiana w Allegro nowsza niż ostatnia synchronizacja: zapis ceny oznacza ją w bazie jako zmianę spoza Wystawiarki.
+  if (r.price_gross != null && differs(Number(r.price_gross), currentPrice)) {
+    await admin.from('offers').update({ price_gross: currentPrice, updated_at: new Date().toISOString() }).eq('id', r.id);
+    await recalcOffer(r.id);
+  }
+  const { data: m } = await admin.from('offers').select('price_manual_at, price_manual_from').eq('id', r.id).maybeSingle();
   return {
     id: r.id, allegroOfferId: r.allegro_offer_id, title: r.title ?? r.allegro_offer_id, accountName: accountName(s, r.allegro_account_id), legacy: !r.draft_id,
     currentPrice, purchaseGross: c.gross, costReadAt: c.readAt, costStale: c.stale, now: c.gross != null && r.category_id ? await quote(r, currentPrice, c.gross) : null,
+    manual: m?.price_manual_at ? { from: m.price_manual_from != null ? Number(m.price_manual_from) : null } : null,
   };
 }
 

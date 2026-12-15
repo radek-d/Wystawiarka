@@ -42,6 +42,24 @@ export async function approvePriceChange(raw: ApproveInput): Promise<ApproveResu
   }
 }
 
+/** Decyzja „zostaw cenę z Allegro”. W Allegro nic się nie zmienia; pytanie wróci po kolejnej zmianie ceny albo gdy przez nowy koszt marża spadnie poniżej progu. */
+export async function keepAllegroPrice(offerId: string, price: number): Promise<string | null> {
+  try {
+    const s = await requireSession();
+    const admin = supabaseAdmin();
+    const id = z.uuid().parse(offerId);
+    const { data: cost } = await admin.from('offer_amazon').select('price').eq('offer_id', id).maybeSingle();
+    const { data } = await admin.from('offers')
+      .update({ price_manual_kept_at: new Date().toISOString(), price_manual_kept_by: s.userId, price_manual_kept_cost: cost?.price ?? null })
+      .eq('id', id).in('allegro_account_id', s.accountIds).not('price_manual_at', 'is', null).eq('price_gross', Price.parse(price)).select('id');
+    if (!data?.length) return 'Cena tej oferty zmieniła się w międzyczasie. Odśwież stronę.';
+    revalidatePath('/alerts');
+    return null;
+  } catch (e) {
+    return message(e);
+  }
+}
+
 /** Odrzucenie propozycji: cena w Allegro zostaje, a ta sama propozycja nie wróci, dopóki nie zmieni się koszt lub cena. */
 export async function rejectProposal(proposalId: string): Promise<string | null> {
   try {

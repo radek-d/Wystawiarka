@@ -5,6 +5,7 @@ import { deliveryDayLabel, handlingLabel } from '@/lib/amazonDelivery';
 import { formatPct, formatPLN, meetsThreshold, requiredMargin } from '@/lib/pricingCalculator';
 import { pricingSettings } from '@/lib/pricingServer';
 import { withReads, type Alert, type RawAlert } from '@/lib/alerts';
+import { asksAboutManualPrice } from '@/lib/priceRules';
 import { syncIsLate } from '@/lib/diagnostics';
 
 /** Czas wysyłki od tylu godzin wzwyż oznaczamy jako długą dostawę z Amazona. */
@@ -14,7 +15,7 @@ const LONG_HANDLING_HOURS = 72;
 export async function loadAlerts(accountId: string): Promise<Alert[]> {
   const sb = await supabaseServer();
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
-  const [{ data: drafts }, { data: deliveries }, { data: ops }, { data: prices }, { data: proposals }, { data: own }, { thresholds, minProfitNet }, { data: sync }, { data: reads }] = await Promise.all([
+  const [{ data: drafts }, { data: deliveries }, { data: ops }, { data: prices }, { data: proposals }, { data: own }, { thresholds, minProfitNet }, { data: sync }, { data: reads }, { data: manual }] = await Promise.all([
     sb.from('drafts').select('id, title, status, last_error, allegro_offer_id, updated_at, calculation')
       .eq('allegro_account_id', accountId).order('updated_at', { ascending: false }).limit(1000),
     sb.from('draft_delivery').select('draft_id, delivery_date, handling_time, read_at, checked_at, error').eq('allegro_account_id', accountId),
@@ -30,7 +31,10 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
     sb.from('allegro_sync_state').select('last_sync_at, last_error, updated_at').eq('allegro_account_id', accountId).maybeSingle(),
     // RLS: tylko własne odczyty.
     sb.from('alert_reads').select('alert_id, version').eq('allegro_account_id', accountId).order('read_at', { ascending: false }).limit(1000),
+    sb.from('offers').select('id, title, allegro_offer_id, draft_id, status, price_gross, price_manual_at, price_manual_from, price_manual_kept_at, price_manual_kept_cost')
+      .eq('allegro_account_id', accountId).not('price_manual_at', 'is', null).limit(1000),
   ]);
+  const manualIds = new Set((manual ?? []).map((o) => o.id as string));
   const latest = new Map<string, NonNullable<typeof proposals>[number]>();
   for (const p of proposals ?? []) if (!latest.has(p.offer_id)) latest.set(p.offer_id, p);
   const rowByDraft = new Map((own ?? []).map((o) => [o.draft_id as string, o.id as string]));
@@ -55,7 +59,7 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
     const calc = d.calculation as { meetsThreshold?: boolean; requiredMarginPct?: number; result?: { marginPct?: number } } | null;
     // Gdy jest odczyt ceny Amazon dla oferty, marżę pokazuje alert z aktualnym kosztem (niżej), nie migawka ze szkicu.
     const offerRowId = rowByDraft.get(d.id);
-    if (d.allegro_offer_id && d.status !== 'DELETED_IN_ALLEGRO' && calc?.meetsThreshold === false && !(offerRowId && priced.has(offerRowId))) {
+    if (d.allegro_offer_id && d.status !== 'DELETED_IN_ALLEGRO' && calc?.meetsThreshold === false && !(offerRowId && (priced.has(offerRowId) || manualIds.has(offerRowId)))) {
       alerts.push({ ...base, id: `margin:${d.id}`, type: 'low_margin', version: `${calc.result?.marginPct ?? ''}`, price: offerRowId ? action(offerRowId) : undefined,
         message: `Marża ${calc.result?.marginPct?.toFixed(2) ?? '?'}% — wymagane ${calc.requiredMarginPct ?? '?'}% i min. ${formatPLN(minProfitNet)} zarobku.` });
     }
@@ -85,7 +89,8 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
         message: `Koszt zakupu z ${formatPLN(Number(x.prev_price))} na ${formatPLN(Number(x.price))}${read}. Cena Allegro ${x.sale_gross != null ? formatPLN(Number(x.sale_gross)) : '—'}, marża ${x.margin_pct != null ? `${Number(x.margin_pct).toFixed(2)}%` : 'brak danych'}.` });
     }
     const p = latest.get(x.offer_id);
-    if (x.margin_pct != null && x.price_read_at && low(Number(x.sale_gross), Number(x.margin_pct), Number(x.profit_net))) {
+    // O cenę ustawioną w Allegro pytamy osobnym alertem (niżej), bez propozycji poprawki.
+    if (!manualIds.has(x.offer_id) && x.margin_pct != null && x.price_read_at && low(Number(x.sale_gross), Number(x.margin_pct), Number(x.profit_net))) {
       const loss = Number(x.profit_net) < 0 ? ` Przewidywana strata ${formatPLN(-Number(x.profit_net))} na sztuce.` : '';
       alerts.push({ ...base, id: `omargin:${x.offer_id}`, type: 'low_margin', version: `${x.price_changed_at}|${x.price}|${x.sale_gross}`, at: p?.created_at ?? x.price_read_at, price: action(x.offer_id),
         message: `Koszt Amazon ${formatPLN(Number(x.price))}, cena Allegro ${formatPLN(Number(x.sale_gross))}: marża ${formatPct(Number(x.margin_pct))}, zarobek ${formatPLN(Number(x.profit_net))} — wymagane ${requiredMargin(Number(x.sale_gross), thresholds)}% i min. ${formatPLN(minProfitNet)}.${loss}`
@@ -94,6 +99,25 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
           + (p?.error && p.status === 'open' ? ` Ostatnia próba: ${p.error}.` : '')
           + (o.draft_id ? '' : ' Stara oferta spoza Wystawiarki: zmiana wymaga osobnej zgody.') });
     }
+  }
+  const priceRow = new Map((prices ?? []).map((x) => [x.offer_id as string, x]));
+  for (const o of manual ?? []) {
+    if (o.status === 'DELETED' || o.status === 'ENDED' || o.price_gross == null) continue;
+    const price = Number(o.price_gross);
+    const x = priceRow.get(o.id);
+    // Marża tylko z wyliczenia dla tej ceny; po zmianie w Allegro synchronizacja przelicza ją na nowo.
+    const calc = x?.margin_pct != null && x.price != null && Math.abs(Number(x.sale_gross) - price) < 0.005 ? x : null;
+    const below = !!calc && low(price, Number(calc.margin_pct), Number(calc.profit_net));
+    if (!asksAboutManualPrice(o, x?.price ?? null, below)) continue;
+    const from = o.price_manual_from != null ? Number(o.price_manual_from) : null;
+    alerts.push({ id: `manual:${o.id}`, type: 'manual_price', title: o.title || o.allegro_offer_id, offerId: o.allegro_offer_id, draftId: o.draft_id, at: o.price_manual_kept_at && x?.price_changed_at ? x.price_changed_at : o.price_manual_at!,
+      version: `${o.price_manual_at}|${below ? x?.price : ''}`, price: { ...action(o.id), keep: price },
+      message: (from != null ? `W Allegro zmieniono cenę z ${formatPLN(from)} na ${formatPLN(price)}, poza Wystawiarką.` : `Cenę ${formatPLN(price)} ustawiono w Allegro, poza Wystawiarką.`)
+        + ' Wystawiarka jej nie poprawia.'
+        + (calc ? ` Przy koszcie Amazon ${formatPLN(Number(calc.price))} marża wynosi ${formatPct(Number(calc.margin_pct))}, zarobek ${formatPLN(Number(calc.profit_net))}` : '')
+        + (calc && below ? ` — poniżej progu (wymagane ${requiredMargin(price, thresholds)}% i min. ${formatPLN(minProfitNet)}).` : calc ? '.' : '')
+        + (below && calc?.suggested_price != null ? ` Próg spełnia cena ${formatPLN(Number(calc.suggested_price))}.` : '')
+        + ' Zostawić cenę z Allegro?' });
   }
   for (const p of proposals ?? []) {
     if (p.status !== 'confirmed' || !p.decided_at) continue;

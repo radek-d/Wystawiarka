@@ -1,13 +1,14 @@
 // Alerty konta wyliczane z zapisanych danych (szkice, ceny i terminy dostawy amazon.pl, operacje w Allegro).
 import type { Tone } from '@/lib/status';
 
-export type AlertType = 'sync_problem' | 'publish_error' | 'handling_failed' | 'low_margin' | 'amazon_price' | 'amazon_unavailable' | 'delivery_missing' | 'delivery_long' | 'handling_changed' | 'price_changed' | 'deleted';
+export type AlertType = 'sync_problem' | 'publish_error' | 'handling_failed' | 'low_margin' | 'manual_price' | 'amazon_price' | 'amazon_unavailable' | 'delivery_missing' | 'delivery_long' | 'handling_changed' | 'price_changed' | 'deleted';
 
 export const ALERT_TYPES: Record<AlertType, { label: string; tone: Tone; weight: number }> = {
   sync_problem: { label: 'Problem z synchronizacją Allegro', tone: 'bad', weight: 0 },
   publish_error: { label: 'Błąd publikacji', tone: 'bad', weight: 0 },
   handling_failed: { label: 'Nieudana zmiana czasu wysyłki', tone: 'bad', weight: 0 },
   low_margin: { label: 'Marża poniżej progu', tone: 'bad', weight: 1 },
+  manual_price: { label: 'Cena ustawiona w Allegro', tone: 'warn', weight: 1 },
   amazon_price: { label: 'Zmiana ceny Amazon', tone: 'warn', weight: 1 },
   amazon_unavailable: { label: 'Brak ceny na amazon.pl', tone: 'warn', weight: 1 },
   delivery_missing: { label: 'Brak terminu dostawy (amazon.pl)', tone: 'warn', weight: 1 },
@@ -25,7 +26,7 @@ export type Alert = {
   /** Czy zalogowana osoba przeczytała tę wersję alertu. */
   read: boolean;
   /** Oferta, której cenę można zmienić z alertu, i stan ostatniej propozycji. */
-  price?: { offerRowId: string; proposal: { id: string; status: string } | null };
+  price?: { offerRowId: string; proposal: { id: string; status: string } | null; /** Cena ustawiona w Allegro, o którą pytamy. */ keep?: number };
 };
 
 export type AlertFilter = { type?: string; sort?: string; state?: string };

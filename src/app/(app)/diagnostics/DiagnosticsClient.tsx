@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog, Pill } from '@/components/common';
 import { readOfferAmazonNow, readSourceNow } from '@/components/DeliveryRefresher';
 import { api, ApiError } from '@/lib/clientApi';
-import { pingExtension } from '@/lib/extensionBridge';
+import { isExtensionReady, isExtensionWorking } from '@/lib/extensionBridge';
 import { resolveEvents } from './actions';
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.message : 'Nieoczekiwany błąd');
@@ -53,14 +53,14 @@ export function RetrySync({ account }: { account: string }) {
 }
 
 export function ExtensionStatus() {
-  const [ready, setReady] = useState<boolean | null>(null);
+  const [state, setState] = useState<'ok' | 'reload' | 'none' | null>(null);
   useEffect(() => {
     let gone = false;
-    void pingExtension(2000).then((r) => { if (!gone) setReady(r); });
+    void isExtensionWorking().then((ok) => { if (!gone) setState(ok ? 'ok' : isExtensionReady() ? 'reload' : 'none'); });
     return () => { gone = true; };
   }, []);
-  if (ready === null) return <Pill>Sprawdzam wtyczkę…</Pill>;
-  return <Pill tone={ready ? 'ok' : 'warn'}>{ready ? 'Wtyczka działa w tej przeglądarce' : 'Brak wtyczki w tej przeglądarce'}</Pill>;
+  if (state === null) return <Pill>Sprawdzam wtyczkę…</Pill>;
+  return <Pill tone={state === 'ok' ? 'ok' : 'warn'}>{state === 'ok' ? 'Wtyczka działa w tej przeglądarce' : state === 'reload' ? 'Wtyczka przeładowana, odśwież stronę' : 'Brak wtyczki w tej przeglądarce'}</Pill>;
 }
 
 export type FailedRead = { kind: 'offer' | 'source'; id: string; url: string; title: string; error: string; at: string | null };
@@ -82,7 +82,8 @@ export function RetryReads({ failed }: { failed: FailedRead[] }) {
         let ok = 0;
         for (const [i, f] of failed.entries()) {
           setProgress(`Odczyt ${i + 1} z ${failed.length}…`);
-          const r = await (f.kind === 'offer' ? readOfferAmazonNow(f.id, f.url) : readSourceNow(f.id, f.url)).catch((e) => ({ ok: false, message: errorText(e) }));
+          const r = await (f.kind === 'offer' ? readOfferAmazonNow(f.id, f.url) : readSourceNow(f.id, f.url)).catch((e) => ({ ok: false, noExtension: false, message: errorText(e) }));
+          if (r.noExtension) { setProgress(null); toast.warning(r.message); return; }
           if (r.ok) ok++;
         }
         setProgress(null);

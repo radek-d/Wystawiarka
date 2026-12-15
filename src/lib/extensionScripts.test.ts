@@ -1,8 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ExtensionAmazonPayloadSchema } from './amazonSource';
-import { importViaExtension, installedVersion, isExtensionReady, isOlderVersion, pingExtension } from './extensionBridge';
+import { EXTENSION_GONE, importViaExtension, installedVersion, isExtensionReady, isExtensionWorking, isOlderVersion, pingExtension } from './extensionBridge';
 import { fillMaskedArea as fillMaskedAreaTs } from './maskFill';
 
 const require = createRequire(import.meta.url);
@@ -295,6 +296,7 @@ describe('src/lib/extensionBridge.ts', () => {
   function installMockBrowser(responder?: (data: Record<string, unknown>) => Record<string, unknown> | null) {
     const listeners = new Set<(event: MessageEvent) => void>();
     const mockWin = {
+      dispatchEvent: () => true,
       location: { origin: 'http://localhost:3000' },
       addEventListener: (_type: string, fn: (event: MessageEvent) => void) => listeners.add(fn),
       removeEventListener: (_type: string, fn: (event: MessageEvent) => void) => listeners.delete(fn),
@@ -341,6 +343,17 @@ describe('src/lib/extensionBridge.ts', () => {
 
     installMockBrowser(() => null);
     await expect(pingExtension(30)).resolves.toBe(false);
+  });
+
+  it('odróżnia działającą wtyczkę od kopii odciętej po przeładowaniu', async () => {
+    const answer = (error: string) => installMockBrowser((data) => ({ type: 'wystawiarka-amazon-result', id: data.id, result: { error } }));
+    answer('Wklej prawidłowy link HTTPS do produktu Amazon (/dp/ASIN).');
+    await expect(isExtensionWorking()).resolves.toBe(true);
+    // Tekst z wystawiarka-bridge.js: zmiana po jednej stronie ma wywrócić ten test.
+    const gone = readFileSync(new URL('../../extension/wystawiarka-bridge.js', import.meta.url), 'utf8').match(/error: '(Wtyczka[^']+)'/)![1];
+    answer(gone);
+    await expect(isExtensionWorking()).resolves.toBe(false);
+    await expect(importViaExtension('https://www.amazon.pl/dp/B0ABCDEFGH', 500)).rejects.toThrow(EXTENSION_GONE);
   });
 
   it('importViaExtension validates payload with ExtensionAmazonPayloadSchema and surfaces errors', async () => {

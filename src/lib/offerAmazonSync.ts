@@ -9,7 +9,7 @@ import { supabaseAdmin } from '@/lib/supabase';
 /** Zmiana ceny Amazon od tylu groszy zapisujemy jako nową cenę (z poprzednią do porównania). */
 const PRICE_EPS = 0.01;
 
-type OfferBase = { id: string; allegro_account_id: string; category_id: string | null; price_gross: number | string | null };
+type OfferBase = { id: string; allegro_account_id: string; category_id: string | null; price_gross: number | string | null; price_manual_at: string | null };
 
 /** Marża i sugerowana cena dla bieżącej ceny Allegro i podanego kosztu (pola offer_amazon). */
 async function marginFields(o: OfferBase, purchase: number): Promise<Record<string, unknown>> {
@@ -31,7 +31,8 @@ async function marginFields(o: OfferBase, purchase: number): Promise<Record<stri
 async function syncProposal(o: OfferBase, purchase: number, m: Record<string, unknown>) {
   if (m.calc_error) return;
   const admin = supabaseAdmin();
-  const now = { below: !!m.below_threshold, current_price: Number(m.sale_gross), proposed_price: (m.suggested_price as number | null) ?? null, purchase_gross: purchase };
+  // Cenę ustawioną w Allegro poza Wystawiarką zostawiamy: zamiast propozycji jest pytanie w Alertach.
+  const now = { below: !!m.below_threshold && !o.price_manual_at, current_price: Number(m.sale_gross), proposed_price: (m.suggested_price as number | null) ?? null, purchase_gross: purchase };
   const { data: last } = await admin.from('price_proposals').select('id, status, current_price, proposed_price, purchase_gross')
     .eq('offer_id', o.id).order('created_at', { ascending: false }).limit(1).maybeSingle();
   const step = nextProposalStep(last, now);
@@ -47,12 +48,24 @@ async function syncProposal(o: OfferBase, purchase: number, m: Record<string, un
 /** Ponowne przeliczenie z zapisanym kosztem, np. po zmianie ceny Allegro. */
 export async function recalcOffer(offerId: string) {
   const admin = supabaseAdmin();
-  const { data: o } = await admin.from('offers').select('id, allegro_account_id, category_id, price_gross, offer_amazon(price)').eq('id', offerId).single();
+  const { data: o } = await admin.from('offers').select('id, allegro_account_id, category_id, price_gross, price_manual_at, offer_amazon(price)').eq('id', offerId).single();
   const a = (Array.isArray(o?.offer_amazon) ? o.offer_amazon[0] : o?.offer_amazon) as { price: number | null } | null | undefined;
   if (!o || a?.price == null) return;
   const m = await marginFields(o, Number(a.price));
   await admin.from('offer_amazon').update(m).eq('offer_id', o.id);
   await syncProposal(o, Number(a.price), m);
+}
+
+/** Po synchronizacji: przelicza marżę ofert, których cena w Allegro różni się od ceny z ostatniego wyliczenia. Zwraca ich liczbę. */
+export async function recalcChangedPrices(accountId: string, limit = 50): Promise<number> {
+  const { data } = await supabaseAdmin().from('offer_amazon').select('offer_id, sale_gross, offers!inner(price_gross)')
+    .eq('allegro_account_id', accountId).not('sale_gross', 'is', null).is('calc_error', null).limit(2000);
+  const changed = (data ?? []).filter((x) => {
+    const o = (Array.isArray(x.offers) ? x.offers[0] : x.offers) as { price_gross: number | null } | null;
+    return o?.price_gross != null && Math.abs(Number(o.price_gross) - Number(x.sale_gross)) >= PRICE_EPS / 2;
+  }).slice(0, limit);
+  for (const x of changed) await recalcOffer(x.offer_id);
+  return changed.length;
 }
 
 /**
@@ -62,7 +75,7 @@ export async function recalcOffer(offerId: string) {
  */
 export async function recordOfferAmazon(offerId: string, read: { price: number | null; currency: string | null; deliveryText?: string | null; error?: string | null }) {
   const admin = supabaseAdmin();
-  const { data: o } = await admin.from('offers').select('id, allegro_account_id, draft_id, category_id, price_gross, amazon_url').eq('id', offerId).single();
+  const { data: o } = await admin.from('offers').select('id, allegro_account_id, draft_id, category_id, price_gross, price_manual_at, amazon_url').eq('id', offerId).single();
   if (!o) return { ok: false as const, error: 'Nie znaleziono oferty' };
   const now = new Date().toISOString();
   const base = { offer_id: o.id, allegro_account_id: o.allegro_account_id, checked_at: now };

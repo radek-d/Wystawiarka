@@ -209,7 +209,7 @@ export function RefreshAmazonButton({ accountId, accountName }: { accountId: str
             setProgress(`${i + 1}/${offers.length}`);
             const x = await readOfferAmazonNow(item.offerId, item.url);
             if (x.ok) ok += 1;
-            else if (x.message.startsWith('Brak aktywnej wtyczki')) { toast.warning(x.message); return; }
+            else if (x.noExtension) { toast.warning(x.message); return; }
           }
           (ok === offers.length ? toast.success : toast.warning)(`Odczytano ceny ${ok} z ${offers.length} ofert${ok < offers.length ? ' — szczegóły w Alertach' : ''}.`);
         } catch (e) {

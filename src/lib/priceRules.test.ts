@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approvalBlocker, costIsStale, nextProposalStep, type ApprovalCheck } from './priceRules';
+import { approvalBlocker, asksAboutManualPrice, costIsStale, nextProposalStep, type ApprovalCheck } from './priceRules';
 
 const v = { current_price: '100.00', proposed_price: '129.99', purchase_gross: '70.00' };
 const now = { current_price: 100, proposed_price: 129.99, purchase_gross: 70, below: true };
@@ -22,6 +22,25 @@ describe('nextProposalStep', () => {
   });
   it('brak ceny spełniającej próg też jest stabilną propozycją', () => {
     expect(nextProposalStep({ ...v, proposed_price: null, status: 'open' }, { ...now, proposed_price: null })).toBe('none');
+  });
+});
+
+describe('asksAboutManualPrice', () => {
+  const m = { price_manual_at: '2026-12-15T12:00:00Z', price_manual_from: '129.99', price_manual_kept_at: null, price_manual_kept_cost: null };
+  it('pyta o cenę zmienioną w Allegro, także gdy marża jest dobra', () => {
+    expect(asksAboutManualPrice(m, 70, false)).toBe(true);
+    expect(asksAboutManualPrice({ ...m, price_manual_at: null }, 70, true)).toBe(false);
+  });
+  it('o starą ofertę z ceną z Allegro pyta tylko przy za niskiej marży', () => {
+    expect(asksAboutManualPrice({ ...m, price_manual_from: null }, 70, false)).toBe(false);
+    expect(asksAboutManualPrice({ ...m, price_manual_from: null }, 70, true)).toBe(true);
+  });
+  it('po „zostaw” wraca tylko, gdy nowy koszt daje za niską marżę', () => {
+    const kept = { ...m, price_manual_kept_at: '2026-12-15T13:00:00Z', price_manual_kept_cost: '70.00' };
+    expect(asksAboutManualPrice(kept, 70, true)).toBe(false);
+    expect(asksAboutManualPrice(kept, 75, false)).toBe(false);
+    expect(asksAboutManualPrice(kept, 75, true)).toBe(true);
+    expect(asksAboutManualPrice(kept, null, true)).toBe(false);
   });
 });
 

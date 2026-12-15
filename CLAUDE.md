@@ -181,6 +181,8 @@ W nowym szkicu zweryfikuj kategorię i parametry, wczytaj ustawienia i szablon k
 
 ### Zatwierdzanie ważnych zmian
 
+**Cena ustawiona ręcznie w Allegro (decyzja Tomka z 15 grudnia 2026 r.):** gdy cena w Allegro została zmieniona poza Wystawiarką, odświeżenie cen Amazon nie tworzy dla niej propozycji. W Alertach pojawia się pytanie, czy ją zostawić (zasady: D15 w docs/plan-projektu.md).
+
 **Stary asortyment (decyzja Tomka z 10 grudnia 2026 r.):** oferty zaimportowane z Allegro, które nie powstały w Wystawiarce (bez szkicu), są tylko do odczytu. Ani aplikacja, ani zadania w tle, ani Claude podczas prac nie zmieniają ich w Allegro (cena, treść, parametry, GPSR, stan, usunięcie, zakończenie) bez osobnej, wyraźnej zgody użytkownika dla konkretnej oferty, egzekwowanej po stronie serwera. W rejestrze ofert stary asortyment nie jest ładowany domyślnie — pojawia się tylko w wynikach wyszukiwania.
 
 1. Automatyzacja pobiera dane, generuje szkice, wylicza propozycje i tworzy powiadomienia. Zmiany cen, utworzenie lub publikacja ofert w Allegro, wstrzymywanie i usuwanie ofert, zmiany zbiorcze oraz zmiana źródła zakupu istniejącej oferty wymagają wyraźnej akceptacji uprawnionego użytkownika przed wykonaniem. Zmiany ról, integracji i wspólnych reguł działania również wymagają potwierdzenia osoby uprawnionej do tych ustawień.

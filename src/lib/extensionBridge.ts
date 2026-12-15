@@ -50,6 +50,24 @@ export function pingExtension(timeoutMs = 1500): Promise<boolean> {
   });
 }
 
+/** Po aktualizacji lub „Odśwież” wtyczki otwarta wcześniej strona nadal rozmawia z jej starą, odciętą kopią. Pomaga tylko odświeżenie strony. */
+export const EXTENSION_GONE = 'Wtyczka została przeładowana. Odśwież tę stronę (F5) i spróbuj ponownie.';
+export const EXTENSION_GONE_EVENT = 'wystawiarka-extension-gone';
+
+/** Błąd z wtyczki. Odcięta kopia (w każdej wersji) zgłasza „…jest niedostępna”; wtedy panel prosi o odświeżenie strony. */
+function extensionError(raw: unknown): string {
+  const text = String(raw);
+  if (!text.startsWith('Wtyczka Galeria Amazon jest niedostępna')) return text;
+  window.dispatchEvent(new Event(EXTENSION_GONE_EVENT));
+  return EXTENSION_GONE;
+}
+
+/** Czy wtyczka naprawdę odpowiada. Pusty link odrzuca od razu, bez otwierania karty, a odcięta kopia zgłasza brak połączenia. */
+export async function isExtensionWorking(): Promise<boolean> {
+  if (!(isExtensionReady() || (await pingExtension(2000)))) return false;
+  return importViaExtension('', 5000).then(() => true, (e: Error) => e.message !== EXTENSION_GONE);
+}
+
 /** Wersja wtyczki w tej przeglądarce. „0” to wersja sprzed 2.10.1, która jej nie podaje, a null to brak wtyczki. */
 export const installedVersion = (): string | null => (isExtensionReady() ? document.documentElement.dataset.wystawiarkaVersion ?? '0' : null);
 
@@ -75,7 +93,7 @@ export function agentRequest(op: 'read' | 'end', url?: string, timeoutMs = 45_00
     const onMessage = (event: MessageEvent) => {
       if (event.source !== window || event.origin !== window.location.origin || event.data?.type !== 'wystawiarka-agent-response' || event.data?.id !== id) return;
       const result = event.data.result;
-      finish(() => (result?.error ? reject(new Error(String(result.error))) : resolve(result)));
+      finish(() => (result?.error ? reject(new Error(extensionError(result.error))) : resolve(result)));
     };
     const timer = setTimeout(() => finish(() => reject(new Error('Wtyczka nie odpowiedziała na czas.'))), timeoutMs);
     window.addEventListener('message', onMessage);
@@ -146,7 +164,7 @@ export function importViaExtension(
         return;
       }
       if ('error' in result && result.error) {
-        fail(String(result.error));
+        fail(extensionError(result.error));
         return;
       }
       const candidate = {

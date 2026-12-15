@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 import { api } from '@/lib/clientApi';
-import { importViaExtension, isExtensionReady, pingExtension } from '@/lib/extensionBridge';
+import { EXTENSION_GONE, importViaExtension, isExtensionReady, isExtensionWorking, pingExtension } from '@/lib/extensionBridge';
 
 const EVERY_MS = 15 * 60_000;
 const LOCK = 'wystawiarka-delivery-refresh';
@@ -10,7 +10,10 @@ const OLD_EXTENSION = 'Zaktualizuj wtyczkę Galeria Amazon do wersji 2.9.2 — t
 
 type Due = { offers: { offerId: string; url: string }[]; drafts: { draftId: string; url: string }[]; sources?: { sourceId: string; url: string }[] };
 // Zwykłe zapytania (nie akcje serwera), żeby odczyty w tle nie wstrzymywały przełączania stron.
-const save = (body: unknown) => api('/api/amazon/refresh', { json: body }).catch(() => undefined);
+// Przeładowana wtyczka to nie błąd karty Amazon, więc nie zapisujemy go przy ofercie.
+const save = async (body: { error?: string | null; [key: string]: unknown }) => {
+  if (body.error !== EXTENSION_GONE) await api('/api/amazon/refresh', { json: body }).catch(() => undefined);
+};
 const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Błąd odczytu amazon.pl');
 
 /**
@@ -25,7 +28,8 @@ export function DeliveryRefresher() {
       // Jedna karta naraz w tej przeglądarce.
       const lock = Number(localStorage.getItem(LOCK) ?? 0);
       if (Date.now() - lock < EVERY_MS - 60_000) return;
-      if (!(isExtensionReady() || (await pingExtension(1500)))) return;
+      // Sprawdzenie przed pobraniem listy: serwer oznacza wybrane karty jako odczytane na 6 godzin.
+      if (!(await isExtensionWorking())) return;
       localStorage.setItem(LOCK, String(Date.now()));
       const due = await api<Due>('/api/amazon/refresh').catch(() => null);
       if (!due) return;
@@ -69,14 +73,15 @@ export const readOfferAmazonNow = (offerId: string, url: string) => readNow({ of
 /** Odczyt ceny źródła zapasowego z karty produktu. */
 export const readSourceNow = (sourceId: string, url: string) => readNow({ sourceId }, url);
 
-async function readNow(target: { offerId: string } | { sourceId: string }, url: string): Promise<{ ok: boolean; message: string }> {
+async function readNow(target: { offerId: string } | { sourceId: string }, url: string): Promise<{ ok: boolean; message: string; noExtension?: boolean }> {
   if (!(isExtensionReady() || (await pingExtension(2000)))) {
-    return { ok: false, message: 'Brak aktywnej wtyczki Galeria Amazon — cena odczyta się, gdy wtyczka będzie włączona.' };
+    return { ok: false, noExtension: true, message: 'Brak aktywnej wtyczki Galeria Amazon — cena odczyta się, gdy wtyczka będzie włączona.' };
   }
   let body: unknown;
   try {
     body = { ...target, product: await importViaExtension(url) };
   } catch (e) {
+    if (errorText(e) === EXTENSION_GONE) return { ok: false, noExtension: true, message: EXTENSION_GONE };
     body = { ...target, error: errorText(e) };
   }
   const res = await api<{ ok: boolean; price?: number | null; error?: string }>('/api/amazon/refresh', { json: body }).catch((e) => ({ ok: false, error: errorText(e), price: null }));

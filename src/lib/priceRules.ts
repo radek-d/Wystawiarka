@@ -17,6 +17,20 @@ export function nextProposalStep(last: (ProposalVersion & { status: string }) | 
   return last?.status === 'open' ? 'replace' : 'create';
 }
 
+/** Cena ustawiona w Allegro poza Wystawiarką i ewentualna decyzja „zostaw tę cenę” (pola offers.price_manual_*, ustawia je wyzwalacz w bazie). */
+export type ManualPrice = { price_manual_at: string | null; price_manual_from: number | string | null; price_manual_kept_at: string | null; price_manual_kept_cost: number | string | null };
+
+/**
+ * Czy zapytać, co zrobić z ceną ustawioną w Allegro. Takiej ceny Wystawiarka nie poprawia i nie tworzy dla niej propozycji.
+ * Po decyzji „zostaw” pytanie wraca tylko, gdy koszt zakupu się zmienił i marża jest poniżej progu.
+ */
+export function asksAboutManualPrice(m: ManualPrice, cost: number | string | null, below: boolean): boolean {
+  if (!m.price_manual_at) return false;
+  if (m.price_manual_kept_at) return below && cost != null && !same(m.price_manual_kept_cost, cost);
+  // Stara oferta bez zauważonej zmiany ceny: pytamy dopiero, gdy marża jest za niska.
+  return below || m.price_manual_from != null;
+}
+
 /** Koszt zakupu z odczytu starszego niż tyle godzin nie jest podstawą do zmiany ceny. */
 export const COST_FRESH_HOURS = 48;
 export const costIsStale = (readAt: string | null, now = Date.now()) => !readAt || now - Date.parse(readAt) > COST_FRESH_HOURS * 3_600_000;

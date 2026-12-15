@@ -1,11 +1,12 @@
 'use client';
-// Okno na każdej stronie panelu, gdy wtyczka w tej przeglądarce jest starsza niż ta do pobrania ze strony.
-import { useState, useSyncExternalStore } from 'react';
-import { Download } from 'lucide-react';
+// Okno na każdej stronie panelu, gdy wtyczka w tej przeglądarce jest starsza niż ta do pobrania ze strony
+// albo została przeładowana, gdy strona była otwarta (wtedy wystarczy odświeżyć stronę).
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Download, RefreshCw } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { EXTENSION_VERSION, EXTENSION_ZIP_URL } from '@/components/InstallLinks';
-import { installedVersion, isOlderVersion } from '@/lib/extensionBridge';
+import { EXTENSION_GONE_EVENT, installedVersion, isOlderVersion } from '@/lib/extensionBridge';
 
 /** „Później” działa do zamknięcia karty przeglądarki i tylko dla tej wersji. */
 const LATER_KEY = `wtyczka-pozniej-${EXTENSION_VERSION}`;
@@ -23,10 +24,30 @@ const outdated = () => {
 export function ExtensionUpdateDialog() {
   const version = useSyncExternalStore(subscribe, outdated, () => null);
   const [closed, setClosed] = useState(false);
+  const [reload, setReload] = useState(false);
+  useEffect(() => {
+    const show = () => setReload(true);
+    window.addEventListener(EXTENSION_GONE_EVENT, show);
+    return () => window.removeEventListener(EXTENSION_GONE_EVENT, show);
+  }, []);
   function later() {
     sessionStorage.setItem(LATER_KEY, '1');
     setClosed(true);
   }
+  if (reload) return (
+    <Dialog open onOpenChange={(open) => !open && setReload(false)}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Wtyczka została przeładowana</DialogTitle>
+          <DialogDescription>Odśwież stronę, żeby Wystawiarka znów połączyła się z wtyczką. Niezapisane zmiany zapisz przed odświeżeniem. Inne otwarte karty Wystawiarki też odśwież.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => setReload(false)}>Później</Button>
+          <Button onClick={() => window.location.reload()}><RefreshCw className="size-4" /> Odśwież stronę</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
   return (
     <Dialog open={version !== null && !closed} onOpenChange={(open) => !open && later()}>
       <DialogContent className="sm:max-w-md">

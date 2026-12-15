@@ -264,5 +264,17 @@ insert into _results select 'outsider_sees_no_proposals', count(*) = 0, count(*)
 insert into _results select 'outsider_sees_no_offers_or_drafts', (select count(*) from public.offers) + (select count(*) from public.drafts) = 0, '';
 
 select pg_temp.logout();
+-- 18. Cena ustawiona w Allegro poza Wystawiarką.
+update public.offers set price_gross = 12 where allegro_offer_id = 'test-mikiseller';
+update public.offers set price_gross = 13 where allegro_offer_id = 'test-mikiseller';
+insert into _results select 'plain_legacy_price_not_marked', price_manual_at is null, price_gross::text from public.offers where allegro_offer_id = 'test-mikiseller';
+update public.offers set price_gross = 100, amazon_url = 'https://www.amazon.pl/dp/B0TEST0003' where allegro_offer_id = 'test-tomify';
+update public.offers set price_gross = 120 where allegro_offer_id = 'test-tomify';
+insert into _results select 'manual_price_marked', price_manual_at is not null and price_manual_from = 100, price_manual_from::text from public.offers where allegro_offer_id = 'test-tomify';
+insert into public.allegro_operations (allegro_account_id, allegro_offer_id, kind, status, idempotency_key, request)
+  select allegro_account_id, allegro_offer_id, 'change_price', 'sent', 'test-manual-price', '{"sellingMode":{"price":{"amount":"130.00","currency":"PLN"}}}' from public.offers where allegro_offer_id = 'test-tomify';
+update public.offers set price_gross = 130 where allegro_offer_id = 'test-tomify';
+insert into _results select 'price_sent_by_app_not_marked', price_manual_at is null, price_gross::text from public.offers where allegro_offer_id = 'test-tomify';
+
 -- Wyjątek na końcu wycofuje całą transakcję i niesie wyniki.
 do $$ begin raise exception 'RESULTS %', (select json_agg(r order by r.test) from _results r); end $$;

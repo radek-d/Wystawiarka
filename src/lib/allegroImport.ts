@@ -4,6 +4,7 @@ import 'server-only';
 // nie rusza powiązań Amazon, szkicu ani archiwum. Oferty, których Allegro już nie zwraca, dostają status DELETED.
 import { allegro, AllegroError } from '@/lib/allegroClient';
 import { logDiagnostic, resolveSyncDiagnostics } from '@/lib/diagnosticsServer';
+import { recalcChangedPrices } from '@/lib/offerAmazonSync';
 import { supabaseAdmin } from '@/lib/supabase';
 
 const PAGE = 1000;
@@ -238,6 +239,8 @@ export async function syncAccountEvents(account: string, deadline?: number): Pro
     if (list.length < 1000) break;
   }
     await saveState(account, { last_sync_at: new Date().toISOString(), last_error: null });
+    // Błąd wyliczenia marży nie oznacza błędu synchronizacji; następne uruchomienie spróbuje ponownie.
+    await recalcChangedPrices(account).catch((e) => console.error('recalcChangedPrices', e instanceof Error ? e.message : e));
     return { events, offers, fullImport, done: true };
   } finally {
     activeSyncs.delete(account);

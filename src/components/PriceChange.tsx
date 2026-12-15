@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ConfirmDialog, Pill } from '@/components/common';
-import { approvePriceChange, loadPriceDialog, quotePrice, rejectProposal } from '@/lib/priceActions';
+import { approvePriceChange, keepAllegroPrice, loadPriceDialog, quotePrice, rejectProposal } from '@/lib/priceActions';
 import type { PriceDialogData, PriceOffer, PriceQuote } from '@/lib/priceChange';
 import { formatPct, formatPLN } from '@/lib/pricingCalculator';
 import { parseDecimal } from '@/lib/pricingSchema';
@@ -52,7 +52,8 @@ export function PriceButton({ offerId, label = 'Zmień cenę', initialPrice, var
     if (!r.ok) { setLoadError(r.error); return; }
     setData(r.data);
     setPairId(r.data.pairs.length === 1 ? r.data.pairs[0].id : null);
-    const start = initialPrice ?? r.data.suggested;
+    // Ceny ustawionej w Allegro nie podmieniamy podpowiedzią: nową kwotę wpisuje człowiek.
+    const start = initialPrice ?? (r.data.offer.manual ? r.data.offer.currentPrice : r.data.suggested);
     setPrice(start != null ? start.toFixed(2).replace('.', ',') : '');
   }
 
@@ -123,6 +124,7 @@ export function PriceButton({ offerId, label = 'Zmień cenę', initialPrice, var
               return (
                 <dl key={i.id} className="space-y-1 rounded-lg border p-3">
                   <div className="mb-1 flex flex-wrap items-center gap-2"><b>{i.accountName}</b><span className="text-xs text-muted-foreground">AL {i.allegroOfferId}</span>{i.legacy && <Pill tone="warn">Stara oferta</Pill>}</div>
+                  {i.manual && <p className="text-warn">Tę cenę ustawiono w Allegro, poza Wystawiarką{i.manual.from != null && <> (wcześniej {formatPLN(i.manual.from)})</>}. Zmień ją tylko, jeśli to nie było celowe.</p>}
                   {row('Cena', <>{formatPLN(i.currentPrice)} → <b>{value > 0 ? formatPLN(value) : '—'}</b></>)}
                   {row('Koszt zakupu', <>{i.purchaseGross != null ? formatPLN(i.purchaseGross) : '—'}{i.costReadAt && <span className="text-muted-foreground"> · {when(i.costReadAt)}</span>}</>)}
                   {row('Marża i zarobek teraz', <Margin q={i.now} />)}
@@ -148,6 +150,22 @@ export function PriceButton({ offerId, label = 'Zmień cenę', initialPrice, var
         )}
       </ConfirmDialog>
     </>
+  );
+}
+
+/** Odpowiedź „zostaw” na pytanie o cenę ustawioną w Allegro. Nic nie wysyła do Allegro. */
+export function KeepPriceButton({ offerId, price }: { offerId: string; price: number }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button size="sm" disabled={busy} onClick={async () => {
+      setBusy(true);
+      const err = await keepAllegroPrice(offerId, price).catch(() => 'Brak połączenia z serwerem');
+      setBusy(false);
+      if (err) toast.error(err);
+      else toast.success(`Cena ${formatPLN(price)} zostaje. Zapytam ponownie, gdy znów zmieni się w Allegro albo gdy nowy koszt zakupu da za niską marżę.`);
+      router.refresh();
+    }}>Zostaw {formatPLN(price)}</Button>
   );
 }
 

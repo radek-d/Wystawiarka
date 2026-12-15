@@ -61,6 +61,10 @@ function parsePriceInput(raw: string): number | null {
   return Math.round(n * 100) / 100;
 }
 
+/** Braki, które uzupełni zapis wpisanego EAN (sam kod oraz Model i Kod producenta, które go powtarzają). */
+const filledByEan = (m: string) => m === 'właściwy EAN'
+  || (m.startsWith('parametry: ') && m.slice(11).split(', ').every((n) => /^((ean|gtin)\b.*|model|kod producenta)$/i.test(n)));
+
 function errorText(e: unknown, fallback: string): string {
   if (e instanceof ApiError) return e.message;
   if (e instanceof Error && e.message) return e.message;
@@ -71,10 +75,13 @@ export function QuickReviewCard({
   draft,
   onApprove,
   onChanged,
+  onFixed,
 }: {
   draft: QuickReviewDraft;
   onApprove: (fresh: { id: string; updatedAt: string; price: number }) => void;
   onChanged: () => void;
+  /** Zapis szkicu po błędzie lub zwrocie: serwer przestawił go na „Do decyzji”. */
+  onFixed: () => void;
 }) {
   const [imgState, setImgState] = useState<ImgState>({
     loading: true,
@@ -141,7 +148,7 @@ export function QuickReviewCard({
     return () => { stale = true; };
   }, [draft.id]);
 
-  const editable = ['DRAFT', 'PENDING_APPROVAL', 'NEEDS_FIX'].includes(draft.status);
+  const editable = ['DRAFT', 'PENDING_APPROVAL', 'NEEDS_FIX', 'ERROR'].includes(draft.status);
 
   async function runImageOp(label: string, fn: () => Promise<unknown>) {
     setImgBusy(label);
@@ -201,6 +208,7 @@ export function QuickReviewCard({
     ok: boolean;
     updatedAt: string;
     price: number | null;
+    blocker?: string | null;
   }> {
     if (eanState === 'invalid') {
       toast.error('Nieprawidłowy kod EAN/GTIN (wymagane 8, 12, 13 lub 14 cyfr z poprawną cyfrą kontrolną).');
@@ -236,7 +244,8 @@ export function QuickReviewCard({
       });
       toast.success('Zapisano cenę i EAN');
       onChanged();
-      return { ok: true, updatedAt: res.updatedAt, price: res.priceGross };
+      if (draft.status === 'ERROR' || draft.status === 'NEEDS_FIX') onFixed();
+      return { ok: true, updatedAt: res.updatedAt, price: res.priceGross, blocker: res.blocker };
     } finally {
       setSavingFields(false);
     }
@@ -259,10 +268,11 @@ export function QuickReviewCard({
     return draft.missing.filter((m) => {
       if ((m === 'zdjęcia' || m === 'przegląd zdjęć') && isReviewed) return false;
       if (m === 'cena' && parsedPrice != null) return false;
+      if (eanDirty && eanState === 'valid' && filledByEan(m)) return false;
       if (m === 'kalkulacja z prowizją' && margin.marginPct != null) return false;
       return true;
     });
-  }, [draft.missing, isReviewed, parsedPrice, margin.marginPct]);
+  }, [draft.missing, isReviewed, parsedPrice, margin.marginPct, eanDirty, eanState]);
 
   const canApprove =
     draft.status === 'PENDING_APPROVAL' &&
@@ -280,6 +290,7 @@ export function QuickReviewCard({
     if (fieldsDirty) {
       const saved = await saveQuickFields();
       if (!saved.ok || saved.price == null) return;
+      if (saved.blocker) { toast.error(saved.blocker); return; }
       latestUpdatedAt = saved.updatedAt;
       latestPrice = saved.price;
     }
@@ -488,12 +499,14 @@ export function QuickReviewCard({
             onChange={(e) => setEanText(e.target.value)}
           />
           {catalog?.ok && catalog.products.length > 0 && !eanDirty && (
-            <div role="alert" className="rounded-md border border-bad/30 bg-bad-soft p-2 text-xs text-bad">
-              <p className="font-medium">Ten EAN jest już zajęty w katalogu Allegro:</p>
+            <div role="alert" className={`rounded-md border p-2 text-xs ${catalog.conflict ? 'border-bad/30 bg-bad-soft text-bad' : 'border-warn/30 bg-warn-soft text-warn'}`}>
+              <p className="font-medium">{catalog.conflict ? 'Ten EAN należy w katalogu Allegro do innego produktu:' : 'W katalogu Allegro jest już produkt z tym EAN:'}</p>
               <ul className="mt-0.5 list-disc pl-4">
                 {catalog.products.slice(0, 3).map((p) => <li key={p.id}>{p.name}{p.category && <> ({p.category})</>}</li>)}
               </ul>
-              <p className="mt-0.5">Jeśli to inny produkt, wpisz właściwy EAN. Z zajętym kodem Allegro nie przyjmie nowej oferty.</p>
+              <p className="mt-0.5">{catalog.conflict
+                ? 'Wpisz EAN swojego produktu. Kategoria szkicu zostaje bez zmian, bo wynika z tytułu i opisu. Z tym kodem Allegro nie przyjmie oferty.'
+                : 'Jeśli to ten sam produkt, Allegro może połączyć z nim ofertę. Jeśli inny, wpisz właściwy EAN.'}</p>
             </div>
           )}
           {catalog?.ok && catalog.products.length === 0 && !eanDirty && savedEan && <Pill tone="ok">Wolny w katalogu Allegro</Pill>}

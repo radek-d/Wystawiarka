@@ -19,6 +19,13 @@ export function chatgptConfig() {
   if (!clientId || !redirect) return null;
   return { clientId, redirect, secret: process.env.OPENAI_OAUTH_CLIENT_SECRET || undefined };
 }
+/** Czy zalogowana osoba może generować z planu ChatGPT w Wystawiarce. */
+export async function chatgptState(): Promise<'unconfigured' | 'disconnected' | 'ready'> {
+  if (!chatgptConfig()) return 'unconfigured';
+  const { data } = await (await supabaseServer()).rpc('chatgpt_connection_status');
+  const g = (data as { status: string; plan_usage: boolean }[] | null)?.[0];
+  return g?.status === 'connected' && g.plan_usage ? 'ready' : 'disconnected';
+}
 function config() {
   const c = chatgptConfig();
   if (!c) throw new ConfigError('Łączenie ChatGPT w Wystawiarce nie jest jeszcze dostępne. Użyj pomocnika ChatGPT (zakładka Generowanie ofert).');

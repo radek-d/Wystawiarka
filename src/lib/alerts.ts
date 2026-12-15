@@ -1,9 +1,10 @@
 // Alerty konta wyliczane z zapisanych danych (szkice, ceny i terminy dostawy amazon.pl, operacje w Allegro).
 import type { Tone } from '@/lib/status';
 
-export type AlertType = 'publish_error' | 'handling_failed' | 'low_margin' | 'amazon_price' | 'amazon_unavailable' | 'delivery_missing' | 'delivery_long' | 'handling_changed' | 'deleted';
+export type AlertType = 'sync_problem' | 'publish_error' | 'handling_failed' | 'low_margin' | 'amazon_price' | 'amazon_unavailable' | 'delivery_missing' | 'delivery_long' | 'handling_changed' | 'price_changed' | 'deleted';
 
 export const ALERT_TYPES: Record<AlertType, { label: string; tone: Tone; weight: number }> = {
+  sync_problem: { label: 'Problem z synchronizacją Allegro', tone: 'bad', weight: 0 },
   publish_error: { label: 'Błąd publikacji', tone: 'bad', weight: 0 },
   handling_failed: { label: 'Nieudana zmiana czasu wysyłki', tone: 'bad', weight: 0 },
   low_margin: { label: 'Marża poniżej progu', tone: 'bad', weight: 1 },
@@ -12,21 +13,40 @@ export const ALERT_TYPES: Record<AlertType, { label: string; tone: Tone; weight:
   delivery_missing: { label: 'Brak terminu dostawy (amazon.pl)', tone: 'warn', weight: 1 },
   delivery_long: { label: 'Długa dostawa z Amazona', tone: 'warn', weight: 2 },
   handling_changed: { label: 'Zmieniono czas wysyłki', tone: 'info', weight: 3 },
+  price_changed: { label: 'Zmieniono cenę', tone: 'ok', weight: 3 },
   deleted: { label: 'Oferta usunięta w Allegro', tone: 'neutral', weight: 3 },
 };
 
 export type Alert = {
   id: string; type: AlertType; title: string; message: string; at: string;
   offerId: string | null; draftId: string | null;
+  /** Wersja zdarzenia: ta sama przy ponownym odczycie tej samej sytuacji, inna przy nowym zdarzeniu (alert znów nieprzeczytany). */
+  version: string;
+  /** Czy zalogowana osoba przeczytała tę wersję alertu. */
+  read: boolean;
+  /** Oferta, której cenę można zmienić z alertu, i stan ostatniej propozycji. */
+  price?: { offerRowId: string; proposal: { id: string; status: string } | null };
 };
 
-export type AlertFilter = { type?: string; sort?: string };
+export type AlertFilter = { type?: string; sort?: string; state?: string };
+
+/** Alert wyliczony z danych, bez stanu odczytu. */
+export type RawAlert = Omit<Alert, 'version' | 'read'> & { version?: string };
+
+/** Dokłada stan odczytu: przeczytany jest tylko ten alert, którego zapisana wersja zgadza się z obecną. */
+export function withReads(alerts: RawAlert[], reads: { alert_id: string; version: string }[]): Alert[] {
+  const seen = new Map(reads.map((r) => [r.alert_id, r.version]));
+  return alerts.map((a) => {
+    const version = (a.version ?? '').slice(0, 300);
+    return { ...a, version, read: seen.get(a.id) === version };
+  });
+}
 
 export const ALERT_SORTS: [string, string][] = [['', 'Od najnowszych'], ['oldest', 'Od najstarszych'], ['severity', 'Najważniejsze'], ['name', 'Nazwa produktu A–Z']];
 
-/** Filtr typu i sortowanie (domyślnie od najnowszych). */
+/** Filtr typu i odczytu oraz sortowanie (domyślnie od najnowszych). */
 export function filterAlerts(alerts: Alert[], f: AlertFilter): Alert[] {
-  const out = alerts.filter((a) => !f.type || a.type === f.type);
+  const out = alerts.filter((a) => (!f.type || a.type === f.type) && (f.state !== 'unread' || !a.read) && (f.state !== 'read' || a.read));
   const newest = (a: Alert, b: Alert) => Date.parse(b.at) - Date.parse(a.at);
   const by: Record<string, (a: Alert, b: Alert) => number> = {
     oldest: (a, b) => -newest(a, b),

@@ -48,6 +48,9 @@ export function missingRequired(defs: AllegroParameter[], values: ParamValue[]) 
   return defs.filter((d) => isRequired(d) && !have.has(d.id));
 }
 
+/** Braki, z którymi Allegro na pewno odrzuci ofertę. Pola zależne od innych (displayedIf) pomijamy: mogą nie dotyczyć tego produktu. */
+export const blockingMissing = (defs: AllegroParameter[], values: ParamValue[]) => missingRequired(defs, values).filter((d) => !d.displayedIf);
+
 /** Format pola parameters w żądaniu do Allegro. */
 export const toAllegroParameters = (values: ParamValue[]) =>
   values.map(({ id, valuesIds, values: vals }) => (valuesIds?.length ? { id, valuesIds, ...(vals?.length ? { values: vals } : {}) } : { id, values: vals ?? [] }));

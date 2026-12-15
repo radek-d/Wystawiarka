@@ -8,7 +8,7 @@ const EVERY_MS = 15 * 60_000;
 const LOCK = 'wystawiarka-delivery-refresh';
 const OLD_EXTENSION = 'Zaktualizuj wtyczkę Galeria Amazon do wersji 2.9.2 — ta wersja nie odczytuje terminu dostawy';
 
-type Due = { offers: { offerId: string; url: string }[]; drafts: { draftId: string; url: string }[] };
+type Due = { offers: { offerId: string; url: string }[]; drafts: { draftId: string; url: string }[]; sources?: { sourceId: string; url: string }[] };
 // Zwykłe zapytania (nie akcje serwera), żeby odczyty w tle nie wstrzymywały przełączania stron.
 const save = (body: unknown) => api('/api/amazon/refresh', { json: body }).catch(() => undefined);
 const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Błąd odczytu amazon.pl');
@@ -37,6 +37,14 @@ export function DeliveryRefresher() {
           await save({ offerId: item.offerId, error: errorText(e) });
         }
       }
+      for (const item of due.sources ?? []) {
+        if (stopped) return;
+        try {
+          await save({ sourceId: item.sourceId, product: await importViaExtension(item.url) });
+        } catch (e) {
+          await save({ sourceId: item.sourceId, error: errorText(e) });
+        }
+      }
       for (const item of due.drafts) {
         if (stopped) return;
         try {
@@ -57,19 +65,23 @@ export function DeliveryRefresher() {
 }
 
 /** Odczyt ceny i dostawy jednej oferty od razu (po dopisaniu linku albo przyciskiem w rejestrze). Zwraca komunikat dla użytkownika. */
-export async function readOfferAmazonNow(offerId: string, url: string): Promise<{ ok: boolean; message: string }> {
+export const readOfferAmazonNow = (offerId: string, url: string) => readNow({ offerId }, url);
+/** Odczyt ceny źródła zapasowego z karty produktu. */
+export const readSourceNow = (sourceId: string, url: string) => readNow({ sourceId }, url);
+
+async function readNow(target: { offerId: string } | { sourceId: string }, url: string): Promise<{ ok: boolean; message: string }> {
   if (!(isExtensionReady() || (await pingExtension(2000)))) {
     return { ok: false, message: 'Brak aktywnej wtyczki Galeria Amazon — cena odczyta się, gdy wtyczka będzie włączona.' };
   }
   let body: unknown;
   try {
-    body = { offerId, product: await importViaExtension(url) };
+    body = { ...target, product: await importViaExtension(url) };
   } catch (e) {
-    body = { offerId, error: errorText(e) };
+    body = { ...target, error: errorText(e) };
   }
   const res = await api<{ ok: boolean; price?: number | null; error?: string }>('/api/amazon/refresh', { json: body }).catch((e) => ({ ok: false, error: errorText(e), price: null }));
   if (!res.ok) return { ok: false, message: res.error ?? 'Nie udało się zapisać odczytu' };
   return res.price != null
     ? { ok: true, message: `Odczytano cenę z amazon.pl: ${res.price.toFixed(2).replace('.', ',')} zł` }
-    : { ok: false, message: 'Nie odczytano ceny z amazon.pl — szczegóły w Alertach.' };
+    : { ok: false, message: 'Nie odczytano ceny z amazon.pl. Produkt może być niedostępny.' };
 }

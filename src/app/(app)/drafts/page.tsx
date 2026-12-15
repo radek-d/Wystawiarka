@@ -1,31 +1,19 @@
 import type { Metadata } from 'next';
 import { getWorkspace } from '@/lib/accounts';
 import { extractEanFromParams, type ParamValue } from '@/lib/allegroParams';
-import { chatgptConfig } from '@/lib/chatgptClient';
+import { parseAutoQueue } from '@/lib/autoQueueHelpers';
+import { eanConflictText, storedEanConflict } from '@/lib/eanCatalog';
+import { chatgptState } from '@/lib/chatgptClient';
 import { activeServerAiProvider } from '@/lib/geminiClient';
 import { safeHttpsUrl } from '@/lib/safeUrl';
 import { supabaseServer } from '@/lib/supabase';
 import { EmptyState } from '@/components/common';
-import type { AutoQueueMeta } from './AutoQueuePanel';
 import { DraftsQueue, type QueueRow } from './DraftsQueue';
 
 export const maxDuration = 300;
 export const metadata: Metadata = { title: 'Szkice' };
 
 type Calc = { result?: { marginPct: number | null; profitNet: number }; meetsThreshold?: boolean; requiredMarginPct?: number } | null;
-
-function parseAutoQueue(sourceData: unknown): AutoQueueMeta | null {
-  if (!sourceData || typeof sourceData !== 'object' || Array.isArray(sourceData)) return null;
-  const aq = (sourceData as Record<string, unknown>).autoQueue;
-  if (!aq || typeof aq !== 'object' || Array.isArray(aq)) return null;
-  const obj = aq as Record<string, unknown>;
-  const state = obj.state;
-  if (state !== 'queued' && state !== 'running' && state !== 'ready' && state !== 'error') return null;
-  const step = typeof obj.step === 'string' ? obj.step : '';
-  const error = typeof obj.error === 'string' ? obj.error : null;
-  const updatedAt = typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined;
-  return { state, step, error, updatedAt };
-}
 
 function extractGallery(sourceData: unknown): string[] {
   if (!sourceData || typeof sourceData !== 'object' || Array.isArray(sourceData)) return [];
@@ -39,22 +27,14 @@ export default async function DraftsPage() {
   if (!current) return <EmptyState title="Brak konta Allegro">Nie masz dostępu do żadnego konta Allegro.</EmptyState>;
 
   const sb = await supabaseServer();
-  const hasChatgptConfig = !!chatgptConfig();
-  const [{ data: drafts }, gptRes] = await Promise.all([
+  const [{ data: drafts }, chatgpt] = await Promise.all([
     sb.from('drafts')
       .select('id, status, title, content, category_id, category_name, category_confirmed, parameters, source_data, price_gross, purchase_gross, calculation, image_set_version, allegro_offer_id, last_error, updated_at, created_at, amazon_url, created_by, profiles!drafts_created_by_fkey(full_name, email)')
       .eq('allegro_account_id', current.id)
       .order('updated_at', { ascending: false })
       .limit(200),
-    hasChatgptConfig ? sb.rpc('chatgpt_connection_status') : Promise.resolve({ data: null }),
+    chatgptState(),
   ]);
-
-  const g = (gptRes.data as { status: string; plan_usage: boolean }[] | null)?.[0];
-  const chatgpt: 'unconfigured' | 'disconnected' | 'ready' = !hasChatgptConfig
-    ? 'unconfigured'
-    : g?.status === 'connected' && g.plan_usage
-      ? 'ready'
-      : 'disconnected';
 
   const ids = (drafts ?? []).map((d) => d.id);
   const [{ data: reviews }, { data: images }, { data: deliveries }] = ids.length
@@ -84,6 +64,10 @@ export default async function DraftsPage() {
     const imageCount = imageCountByDraft.get(d.id) ?? 0;
     const reviewed = imageCount > 0 && (reviewedVersionsByDraft.get(d.id)?.has(d.image_set_version) ?? false);
     const calc = d.calculation as Calc;
+    const params = Array.isArray(d.parameters) ? (d.parameters as ParamValue[]) : [];
+    const ean = extractEanFromParams(params);
+    const conflict = storedEanConflict(d.source_data, ean, d.category_id);
+    const missingParams = (d.source_data as { missingParams?: unknown } | null)?.missingParams;
     const missing = [
       !d.title && 'tytuł',
       d.title && [...d.title].length > 75 && 'tytuł do 75 znaków',
@@ -95,9 +79,10 @@ export default async function DraftsPage() {
       !d.calculation && 'kalkulacja z prowizją',
       imageCount === 0 && 'zdjęcia',
       imageCount > 0 && !reviewed && 'przegląd zdjęć',
+      Array.isArray(missingParams) && missingParams.length > 0 && `parametry: ${missingParams.join(', ')}`,
+      conflict && 'właściwy EAN',
     ].filter(Boolean) as string[];
     const author = d.profiles as unknown as { full_name: string | null; email: string | null } | null;
-    const params = Array.isArray(d.parameters) ? (d.parameters as ParamValue[]) : [];
     return {
       id: d.id,
       status: d.status,
@@ -116,9 +101,11 @@ export default async function DraftsPage() {
       updatedAt: d.updated_at,
       author: author?.full_name || author?.email || '—',
       amazonUrl: d.amazon_url,
-      ean: extractEanFromParams(params),
+      ean,
+      eanConflict: conflict ? eanConflictText(conflict) : null,
       amazonGallery: extractGallery(d.source_data),
       autoQueue: parseAutoQueue(d.source_data),
+      mine: d.created_by === session.userId,
       delivery: deliveryByDraft.get(d.id) ?? null,
       // To samo co polityka drafts_delete w bazie; tu tylko do pokazania przycisku.
       // Szkic z ofertą: serwer usunie go dopiero, gdy Allegro potwierdzi, że oferty już nie ma.

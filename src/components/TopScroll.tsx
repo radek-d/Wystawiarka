@@ -22,7 +22,7 @@ export function TopScroll({ children }: { children: React.ReactNode }) {
           <div style={{ width, height: 1 }} />
         </div>
       )}
-      <div ref={body} className="overflow-x-auto" onScroll={() => sync(body.current, top.current)}>{children}</div>
+      <div ref={body} className="relative overflow-x-auto" onScroll={() => sync(body.current, top.current)}>{children}</div>
     </>
   );
 }

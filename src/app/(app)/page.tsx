@@ -5,6 +5,7 @@ import { getWorkspace } from '@/lib/accounts';
 import { supabaseServer } from '@/lib/supabase';
 import { categoryMargins, filterOffers, loadOffers } from '@/lib/offers';
 import { formatPct } from '@/lib/pricingCalculator';
+import { warsawMonth } from '@/lib/pricingSchema';
 import { DraftStatus, EmptyState } from '@/components/common';
 import { OfferFilters, OffersTable } from '@/components/OffersTable';
 import { buttonVariants } from '@/components/ui/button';
@@ -23,11 +24,15 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   if (!current) return <EmptyState title="Brak konta Allegro">Poproś administratora o dostęp do konta Mikiseller lub Tomify.</EmptyState>;
   const filter = await searchParams;
   const sb = await supabaseServer();
-  const [offers, { data: drafts }] = await Promise.all([
+  const month = warsawMonth();
+  const [offers, { data: drafts }, { data: goal }, { count: created }] = await Promise.all([
     loadOffers(current.id, { own: true }),
     sb.from('drafts')
       .select('id, status, title, last_error, updated_at, profiles!drafts_created_by_fkey(full_name, email)')
       .eq('allegro_account_id', current.id).in('status', Object.keys(REASON)).order('updated_at', { ascending: false }).limit(50),
+    sb.from('monthly_goals').select('new_offers').eq('allegro_account_id', current.id).eq('month', month).maybeSingle(),
+    // shortcut: początek miesiąca w UTC (przesunięcie 1–2 h względem czasu polskiego); wystarcza do licznika celu.
+    sb.from('offers').select('id', { count: 'exact', head: true }).eq('allegro_account_id', current.id).not('draft_id', 'is', null).gte('created_at', month),
   ]);
 
   const active = offers.filter((o) => o.status === 'ACTIVE').length;
@@ -44,6 +49,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     { label: 'Oferty w rejestrze', value: String(offers.length), hint: `Konto ${current.name}` },
     { label: 'Aktywne', value: String(active), hint: 'Status ostatnio zapisany' },
     { label: 'Powiązane z Amazon', value: String(offers.length - noLink), hint: noLink ? `${noLink} bez linku źródłowego` : 'Wszystkie mają link' },
+    { label: 'Nowe oferty w tym miesiącu', value: goal ? `${created ?? 0} / ${goal.new_offers}` : String(created ?? 0),
+      hint: !goal ? 'Cel ustawisz w Ustawieniach cen' : goal.new_offers ? `${Math.round(((created ?? 0) / goal.new_offers) * 100)}% celu` : 'Cel: 0' },
     { label: 'Średnia marża', value: avgMargin != null ? formatPct(avgMargin) : '—', hint: margins.length ? 'Szacunek wg kalkulatora' : 'Brak danych do wyliczenia' },
   ];
   const checks = [
@@ -62,7 +69,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
         <Link href="/lister" className={buttonVariants({ size: 'lg' })}><Plus className="size-4" /> Dodaj ofertę</Link>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
         {kpis.map((k) => (
           <div key={k.label} className={card}>
             <p className="text-sm text-muted-foreground">{k.label}</p>

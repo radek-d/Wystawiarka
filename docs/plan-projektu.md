@@ -53,7 +53,7 @@ Każda tabela związana z kontem sprzedawcy ma `allegro_account_id`. Polityki RL
 | Zamówienia | `orders`, `order_items` (kalkulacja z chwili sprzedaży, użyte źródło), `order_costs` (faktyczny zakup, prowizja, historia), `order_settlements` | Status: oczekuje lub rozliczone, wyjątek dla dostawy. |
 | Synchronizacja | `sync_state` (ostatnie zdarzenie dla konta), `job_runs`, `job_run_items` | Ponowienie obejmuje tylko nieudane pozycje. |
 | AI | `ai_jobs` (zadanie, model, hash wejścia, tokeny, wynik, błąd) | Cache dla identycznych wejść. |
-| Nisze | `research_snapshots`, `research_items`, `saved_products` (RLS tylko dla właściciela; unikalność użytkownika, rynku i ASIN lub URL) | |
+| Moja lista | `saved_products` (RLS tylko dla właściciela; unikalność użytkownika, rynku i ASIN) | Wyszukiwarka nisz usunięta 15.12.2026. |
 | Wskaźniki i diagnostyka | `work_events` (import, przegląd z wynikiem, zwrot z powodem, publikacja), `diagnostic_events` (moduł, kod, pierwsze i ostatnie wystąpienie, liczba) | |
 | Storage | bucket `product-images` (prywatny, ścieżki według konta i szkicu) | Polityki Storage zgodne z dostępem do konta. |
 
@@ -163,9 +163,9 @@ Oznaczenia uprawnień: **P** to pracownica, **S** szefostwo (Tomek, Mikołaj), *
 | R55 | Zamówienia i marża rzeczywista | E7 | `/orders` | Allegro orders, billing | Wg konta | – | Zgodność z CSV. Wpisanie faktury zmienia wynik i zapisuje historię. Brak kosztu daje status „oczekuje”. |
 | R56 | Dashboard KPI, cele, marża planowana i rozliczona | E7 | `/` | Zamówienia | Wg konta | Cele: S, A | Liczby na dashboardzie zgodne z danymi testowymi, w tym licznik nierozliczonych. |
 | R57 | Sprawność pracy (mediana czasu, przyczyny poprawek, gotowe po pierwszym przeglądzie) | E7 | `/` (S, A) | `work_events` | S, A | – | Wskaźniki zgodne z ręcznie policzonym zestawem zdarzeń, przejście do szczegółów działa. |
-| R58 | Wyszukiwarka nisz z rankingiem i źródłami | E8 | `/research` | Własna sprzedaż, import plików | Wszyscy | – | Ranking wyjaśnia sygnały. Pomiar, szacunek i brak danych są odróżnione. |
-| R59 | Podsumowanie nisz z Claude | E8 | `/api/ai/summarize-research` | Claude | Wszyscy | – | Każda liczba w podsumowaniu istnieje w danych wejściowych (test automatyczny). |
-| R60 | Prywatna lista produktów i „Utwórz szkic” | E8 | `/research/saved` | `saved_products` | Właściciel | – | Użytkownik 2 nie widzi listy użytkownika 1 (RLS). Szkic powstaje na wybranym koncie. |
+| R58 | ~~Wyszukiwarka nisz z rankingiem i źródłami~~ (usunięta decyzją z 15.12.2026) | E8 | `/research` | Własna sprzedaż, import plików | Wszyscy | – | Ranking wyjaśnia sygnały. Pomiar, szacunek i brak danych są odróżnione. |
+| R59 | ~~Podsumowanie nisz z Claude~~ (usunięte decyzją z 15.12.2026) | E8 | `/api/ai/summarize-research` | Claude | Wszyscy | – | Każda liczba w podsumowaniu istnieje w danych wejściowych (test automatyczny). |
+| R60 | Prywatna lista produktów i „Generuj oferty” | E8 | `/saved` | `saved_products` | Właściciel | – | Użytkownik 2 nie widzi listy użytkownika 1 (RLS). Szkic powstaje na wybranym koncie. |
 | R61 | Diagnostyka: statusy, błędy, ponowienia, raport bez sekretów | E9 | `/diagnostics` | `diagnostic_events`, `job_runs` | S, A | Ponowienie zatwierdzonej operacji zachowuje zakres | Scenariusze: awaria jednego konta, wyczerpany limit Claude, niedostępny Storage, utracona odpowiedź publikacji. |
 | R62 | Sekrety i tokeny chronione | E0/E3 | Env, Vault | – | – | – | Skan repo i logów nie znajduje sekretów. Tokeny są zaszyfrowane w bazie. |
 | R63 | Widoki mobilne i czytelne statusy | E1–E10 | Wszystkie | – | – | – | Playwright z widokiem 390 px dla alertu, akceptacji i kreatora. Przegląd dostępności. |
@@ -218,6 +218,9 @@ Raport z każdego etapu zawiera: wyniki testów, uwagi z przeglądów bezpiecze�
 | D8 | Obie aplikacje Allegro są zarejestrowane i jest sandbox. | E3 testuję na sandboxie dla obu kont. Dane klientów OAuth Tomek wpisze do `.env.local` i Vercel. |
 | D9 | Dwa kroki: akceptacja szkicu tworzy nieaktywną ofertę w Allegro, a aktywacja wymaga osobnej, także zbiorczej, decyzji. | Stany szkicu: `DRAFT` → `PENDING_APPROVAL` → `APPROVED` → `CREATED_INACTIVE` → `PENDING_PUBLISH` → `ACTIVE`, plus `ERROR` i `UNCERTAIN`. |
 | D10 | Repozytorium i Supabase są gotowe. | Repo `radek-d/Wystawiarka` (folder lokalny je śledzi). Supabase: projekt „Wystawiarka” (eu-central-1). Do testów gałąź Supabase lub drugi projekt, po pokazaniu kosztu. |
+| D11 | EAN nie wskazuje kategorii (15.12.2026). Kategoria wynika z tytułu, opisu i rodzaju produktu. | `eanCatalog.ts`, `draftChecks.ts`: konflikt EAN z katalogiem i braki wymaganych parametrów są sprawdzane przy zapisie szkicu i przed utworzeniem oferty. |
+| D12 | Oferty sortowane po sprzedaży z całego konta (15.12.2026). | `offers.sold_30d` z `GET /sale/offers?sort=-stock.sold` (ostatnie 30 dni), odświeżane co 6 godzin. |
+| D13 | Przerwana kolejka szkiców wznawia się sama, a alerty mają stan odczytu na osobę (15.12.2026). | Rezerwacja szkicu (`claim`) w `/api/drafts/queue`; tabela `alert_reads`. |
 
 Otwarte: stawka opłaty Smart (D3).
 

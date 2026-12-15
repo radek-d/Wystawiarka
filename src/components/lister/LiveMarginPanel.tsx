@@ -6,10 +6,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Missing, Pill } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
-import { formatPct, formatPLN, MIN_PROFIT_NET, type CalcResult } from '@/lib/pricingCalculator';
+import { formatPct, formatPLN, type CalcResult } from '@/lib/pricingCalculator';
 
 type Resp = {
-  commissionGross: number; deliveryFeeGross: number; result: CalcResult | null; requiredMarginPct: number; meetsThreshold: boolean | null;
+  commissionGross: number; deliveryFeeGross: number; result: CalcResult | null; requiredMarginPct: number; minProfitNet: number; meetsThreshold: boolean | null;
   suggestion: null | { priceGross: number; commissionGross: number; result: CalcResult; requiredMarginPct: number };
   readAt: string;
 };
@@ -58,13 +58,14 @@ export function LiveMarginPanel({ accountId, categoryId, purchaseGross, price, o
       if (reqId !== suggestReqRef.current) return;
       if (!r.suggestion) { setError('Nie znaleziono ceny spełniającej próg marży'); return; }
       const sug = r.suggestion;
-      const meets = (sug.result.marginPct ?? 0) >= sug.requiredMarginPct && sug.result.profitNet >= MIN_PROFIT_NET;
+      const meets = (sug.result.marginPct ?? 0) >= sug.requiredMarginPct && sug.result.profitNet >= r.minProfitNet - 1e-9;
       lastFetchedRef.current = `${accountId}|${categoryId}|${sug.priceGross}|${purchaseGross}`;
       setData({
         commissionGross: sug.commissionGross,
         deliveryFeeGross: r.deliveryFeeGross,
         result: sug.result,
         requiredMarginPct: sug.requiredMarginPct,
+        minProfitNet: r.minProfitNet,
         meetsThreshold: meets,
         suggestion: sug,
         readAt: r.readAt,
@@ -132,8 +133,8 @@ export function LiveMarginPanel({ accountId, categoryId, purchaseGross, price, o
           )}
           <div className="pt-1">
             {data.meetsThreshold == null ? null : data.meetsThreshold
-              ? <Pill tone="ok">Spełnia próg {data.requiredMarginPct}% i min. {MIN_PROFIT_NET} zł zarobku</Pill>
-              : <Pill tone="bad">{r && r.profitNet < MIN_PROFIT_NET && (r.marginPct ?? 0) >= data.requiredMarginPct ? `Zarobek poniżej ${MIN_PROFIT_NET} zł` : `Poniżej progu ${data.requiredMarginPct}%`}</Pill>}
+              ? <Pill tone="ok">Spełnia próg {data.requiredMarginPct}% i min. {data.minProfitNet} zł zarobku</Pill>
+              : <Pill tone="bad">{r && r.profitNet < data.minProfitNet && (r.marginPct ?? 0) >= data.requiredMarginPct ? `Zarobek poniżej ${data.minProfitNet} zł` : `Poniżej progu ${data.requiredMarginPct}%`}</Pill>}
           </div>
           <p className="text-xs text-muted-foreground">Prowizja z kalkulatora Allegro, odczyt {new Date(data.readAt).toLocaleTimeString('pl-PL', { timeZone: 'Europe/Warsaw' })}.</p>
         </dl>

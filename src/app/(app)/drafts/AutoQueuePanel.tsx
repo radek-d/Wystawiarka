@@ -12,7 +12,7 @@ import { api, ApiError } from '@/lib/clientApi';
 import { autoGenerateOffer, autoSelectCategory, autoSuggestParameters, type AiRuntime } from '@/lib/autoAiClient';
 import { isExtensionReady, pingExtension, importViaExtension, type ExtensionAmazonPayload } from '@/lib/extensionBridge';
 import { daysBetween, parseDeliveryDate } from '@/lib/amazonDelivery';
-import { parseBatchAmazonUrls } from '@/lib/autoQueueHelpers';
+import { canResume, parseBatchAmazonUrls, type AutoQueueMeta } from '@/lib/autoQueueHelpers';
 import type { AmazonLink, AmazonProduct } from '@/lib/amazonSource';
 import type { ProductFacts } from '@/lib/offerContent';
 import type { draftImages, saveDraft } from '@/app/(app)/lister/actions';
@@ -20,16 +20,17 @@ import type { AutoQueueCollected, createQueuedDrafts } from './actions';
 
 // Zapisy kolejki przez zwykłe zapytania HTTP (nie akcje serwera), żeby trwający wsad nie wstrzymywał przełączania stron.
 type Ret<F extends (...a: never[]) => unknown> = Awaited<ReturnType<F>>;
-const queueCall = <T,>(op: 'stage' | 'images' | 'save' | 'create' | 'delivery', input: unknown) => api<T>('/api/drafts/queue', { json: { op, input } });
+const queueCall = <T,>(op: 'claim' | 'stage' | 'images' | 'save' | 'create' | 'delivery', input: unknown) => api<T>('/api/drafts/queue', { json: { op, input } });
 /** Tyle linków wsad przerabia naraz. */
 const PARALLEL = 2;
+/** Blokada przeglądarki trzymana, gdy któraś karta pracuje nad kolejką. Znika sama po zamknięciu karty. */
+const QUEUE_LOCK = 'wystawiarka-kolejka';
+const queueBusyInBrowser = async () => !!(await navigator.locks?.query())?.held?.some((l) => l.name === QUEUE_LOCK);
+/** Co tyle sprawdzamy, czy jest co wznowić (przerwany szkic można wznowić dopiero po kilku minutach). */
+const RESUME_CHECK_MS = 60_000;
 
-export type AutoQueueMeta = {
-  state: 'queued' | 'running' | 'ready' | 'error';
-  step: string;
-  error?: string | null;
-  updatedAt?: string;
-};
+/** Szkic z kolejki zapisany w bazie: wznawiamy tylko własne, bo kolejka drugiej osoby może pracować na jej komputerze. */
+export type StoredQueueItem = { draftId: string; url: string | null; meta: AutoQueueMeta | null; mine: boolean };
 
 type ImportResponse = {
   link: AmazonLink;
@@ -51,12 +52,14 @@ export type AutoQueueRunner = {
   activeIds: string[];
   liveStages: Record<string, AutoQueueMeta>;
   remainingCount: number;
+  /** Szkice z przerwanej kolejki, które czekają na wznowienie. */
+  waitingCount: number;
   enqueueUrls: (rawText: string) => Promise<{ ok: boolean; created: number; skipped: number }>;
   retryDraft: (draftId: string, url: string) => Promise<void>;
   stopQueue: () => void;
 };
 
-type QueueItem = { draftId: string; url: string; extensionProduct?: ExtensionAmazonPayload; variant?: boolean };
+type QueueItem = { draftId: string; url: string; extensionProduct?: ExtensionAmazonPayload; variant?: boolean; manual?: boolean };
 
 /** Warianty z terminem dostawy różnym od głównego o najwyżej tyle dni dostają własny szkic. */
 const VARIANT_MAX_DELIVERY_DIFF_DAYS = 1;
@@ -73,6 +76,7 @@ export function useAutoQueueRunner(opts: {
   aiEnabled: boolean;
   aiProvider?: 'claude' | 'gemini' | null;
   chatgpt: 'unconfigured' | 'disconnected' | 'ready';
+  stored: StoredQueueItem[];
 }): AutoQueueRunner {
   const router = useRouter();
   const { status: helperStatus } = useHelperStatus();
@@ -178,9 +182,16 @@ export function useAutoQueueRunner(opts: {
     return `Warianty: dodano ${added}, pominięto ${skipped} (inny termin dostawy, brak dostępności lub już są)`;
   }, [opts.accountId, setStage]);
 
-  const runDraftPipeline = useCallback(async ({ draftId, url, extensionProduct, variant }: QueueItem) => {
+  const runDraftPipeline = useCallback(async ({ draftId, url, extensionProduct, variant, manual }: QueueItem) => {
     const rt = runtimeRef.current;
     try {
+      if (!(await queueCall<boolean>('claim', { draftId, manual }))) {
+        // Szkic robi już inna karta albo ktoś go dokończył: pokazujemy stan z bazy.
+        if (manual) toast.info('Ten szkic jest właśnie przygotowywany w innej karcie. Jeśli się przerwał, spróbuj ponownie za kilka minut.');
+        setLiveStages((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => id !== draftId)));
+        router.refresh();
+        return;
+      }
       // 1/5 Pobieranie z Amazon (wariant ma już dane odczytane przy sprawdzaniu terminu dostawy)
       await setStage(draftId, { state: 'running', step: '1/5 Pobieranie z Amazon…' });
       let imp = await api<ImportResponse>('/api/amazon/import', { json: extensionProduct ? { url, extensionProduct } : { url } });
@@ -388,7 +399,9 @@ export function useAutoQueueRunner(opts: {
           }
         }
       };
-      await Promise.all(Array.from({ length: PARALLEL }, worker));
+      const work = () => Promise.all(Array.from({ length: PARALLEL }, worker));
+      // Blokada współdzielona nikogo nie wstrzymuje, tylko mówi innym kartom, że kolejka już pracuje.
+      await (navigator.locks ? navigator.locks.request(QUEUE_LOCK, { mode: 'shared' }, work) : work());
     } finally {
       processingRef.current = false;
       setActiveIds([]);
@@ -432,6 +445,31 @@ export function useAutoQueueRunner(opts: {
     return { ok: true, created: res.items.length, skipped: skippedTotal };
   }, [drainQueue, opts.accountId, router]);
 
+  // Wznowienie po powrocie: pozycje zapisane w bazie, których nikt nie przetwarza. Bez wtyczki i AI nie zaczynamy, bo każdy szkic skończyłby się błędem.
+  const resumable = useMemo(() => opts.stored.filter((s) => s.mine && s.url), [opts.stored]);
+  const [waitingCount, setWaitingCount] = useState(0);
+  const offeredRef = useRef(new Set<string>());
+  const resume = useCallback(async () => {
+    if (processingRef.current || (await queueBusyInBrowser())) { setWaitingCount(0); return; }
+    // Ta sama pozycja w tym samym stanie jest podejmowana raz, żeby nieudana rezerwacja nie wracała co minutę.
+    const items = resumable.filter((s) => canResume(s.meta, Date.now()) && !offeredRef.current.has(`${s.draftId}:${s.meta?.updatedAt}`));
+    if (!items.length || !extensionActive || !aiReady) { setWaitingCount(items.length); return; }
+    if (processingRef.current) return;
+    for (const s of items) {
+      offeredRef.current.add(`${s.draftId}:${s.meta?.updatedAt}`);
+      queueRef.current.push({ draftId: s.draftId, url: s.url!, variant: s.meta?.variant });
+    }
+    setWaitingCount(0);
+    setRemainingCount(queueRef.current.length);
+    toast.info(`Wznawiam przerwaną kolejkę (szkice: ${items.length}).`);
+    void drainQueue();
+  }, [aiReady, drainQueue, extensionActive, resumable]);
+  useEffect(() => {
+    const first = setTimeout(() => void resume(), 1500);
+    const timer = setInterval(() => void resume(), RESUME_CHECK_MS);
+    return () => { clearTimeout(first); clearInterval(timer); };
+  }, [resume]);
+
   const retryDraft = useCallback(async (draftId: string, url: string) => {
     if (activeIds.includes(draftId) || queueRef.current.some((q) => q.draftId === draftId)) {
       return;
@@ -440,17 +478,19 @@ export function useAutoQueueRunner(opts: {
       ...prev,
       [draftId]: { state: 'queued', step: 'Oczekuje na ponowienie…' },
     }));
-    queueRef.current.push({ draftId, url });
+    queueRef.current.push({ draftId, url, manual: true, variant: opts.stored.find((s) => s.draftId === draftId)?.meta?.variant });
     setRemainingCount(queueRef.current.length);
     void drainQueue();
-  }, [activeIds, drainQueue]);
+  }, [activeIds, drainQueue, opts.stored]);
 
   const stopQueue = useCallback(() => {
     stopRef.current = true;
+    // Zapis w bazie, żeby zatrzymana ręcznie kolejka nie wznowiła się sama przy następnym wejściu.
+    for (const q of queueRef.current) void setStage(q.draftId, { state: 'error', step: 'Zatrzymano', error: 'Kolejka zatrzymana ręcznie. Użyj przycisku „Ponów”, żeby przygotować ten szkic.' });
     queueRef.current = [];
     setRemainingCount(0);
     toast.info('Zatrzymywanie kolejki po zakończeniu bieżących szkiców…');
-  }, []);
+  }, [setStage]);
 
   return {
     extensionActive,
@@ -461,10 +501,52 @@ export function useAutoQueueRunner(opts: {
     activeIds,
     liveStages,
     remainingCount,
+    waitingCount,
     enqueueUrls,
     retryDraft,
     stopQueue,
   };
+}
+
+/** Konto docelowe oraz gotowość wtyczki i AI. */
+export function QueuePills({ accountName, runner }: { accountName: string; runner: AutoQueueRunner }) {
+  return (
+    <>
+      <Pill tone="neutral">Konto: {accountName}</Pill>
+      <Pill tone={runner.extensionActive ? 'ok' : 'warn'}>
+        {runner.extensionActive ? 'Wtyczka aktywna' : 'Brak wtyczki'}
+      </Pill>
+      {!runner.extensionActive && <a href="/settings/ai#instalacja" className="text-xs underline">Zainstaluj wtyczkę</a>}
+      <Pill tone={runner.aiReady ? 'ok' : 'bad'}>AI: {runner.aiLabel}</Pill>
+    </>
+  );
+}
+
+/** Bieżący krok kolejki i przycisk zatrzymania. */
+export function QueueProgress({ runner }: { runner: AutoQueueRunner }) {
+  const stage = runner.activeDraftId ? runner.liveStages[runner.activeDraftId] : null;
+  if (!runner.running) {
+    return runner.waitingCount > 0 ? (
+      <p role="status" className="text-xs text-warn">
+        Przerwana kolejka czeka (szkice: {runner.waitingCount}). Wznowi się sama, gdy {!runner.extensionActive ? 'wtyczka będzie aktywna w tej przeglądarce' : 'będzie dostępne AI do opisów'}.
+      </p>
+    ) : null;
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <Button type="button" variant="outline" size="sm" onClick={runner.stopQueue}>
+        <Square className="mr-1.5 size-3.5" /> Zatrzymaj kolejkę
+      </Button>
+      {stage && (
+        <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Loader2 className="size-3.5 animate-spin" />
+          {stage.step}
+          {runner.remainingCount > 0 && ` (w kolejce: ${runner.remainingCount})`}
+        </span>
+      )}
+      <span className="text-xs text-muted-foreground">Kolejka pracuje w tej karcie. Po jej zamknięciu dokończy się sama, gdy wrócisz do Szkiców lub Mojej listy.</span>
+    </div>
+  );
 }
 
 export function AutoQueuePanel({
@@ -490,18 +572,11 @@ export function AutoQueuePanel({
     }
   }
 
-  const activeStage = runner.activeDraftId ? runner.liveStages[runner.activeDraftId] : null;
-
   return (
     <section className="space-y-3 rounded-xl border bg-background p-4" aria-labelledby="auto-queue-h">
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="auto-queue-h" className="font-medium">Automatyczna kolejka z linków Amazon</h2>
-        <Pill tone="neutral">Konto: {accountName}</Pill>
-        <Pill tone={runner.extensionActive ? 'ok' : 'warn'}>
-          {runner.extensionActive ? 'Wtyczka aktywna' : 'Brak wtyczki'}
-        </Pill>
-        {!runner.extensionActive && <a href="/settings/ai#instalacja" className="text-xs underline">Zainstaluj wtyczkę</a>}
-        <Pill tone={runner.aiReady ? 'ok' : 'bad'}>AI: {runner.aiLabel}</Pill>
+        <QueuePills accountName={accountName} runner={runner} />
       </div>
 
       <p className="text-xs text-muted-foreground">
@@ -522,32 +597,20 @@ export function AutoQueuePanel({
           type="button"
           disabled={submitting || preview.valid.length === 0}
           onClick={handleSubmit}
+          className="h-auto min-h-9 max-w-full whitespace-normal"
         >
           {submitting ? <Loader2 className="mr-1.5 size-4 animate-spin" /> : <Play className="mr-1.5 size-4" />}
           Dodaj do kolejki i przygotuj automatycznie
           {preview.valid.length > 0 && ` (${preview.valid.length})`}
         </Button>
 
-        {runner.running && (
-          <Button type="button" variant="outline" size="sm" onClick={runner.stopQueue}>
-            <Square className="mr-1.5 size-3.5" /> Zatrzymaj kolejkę
-          </Button>
-        )}
-
         {preview.invalid.length > 0 && (
           <span className="text-xs text-warn">
             Pominiętych nierozpoznanych linii: {preview.invalid.length}
           </span>
         )}
-
-        {runner.running && activeStage && (
-          <span role="status" className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" />
-            {activeStage.step}
-            {runner.remainingCount > 0 && ` (w kolejce: ${runner.remainingCount})`}
-          </span>
-        )}
       </div>
+      <QueueProgress runner={runner} />
 
       {!runner.aiReady && (
         <p className="text-xs text-bad">

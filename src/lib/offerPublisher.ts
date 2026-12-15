@@ -2,11 +2,14 @@ import 'server-only';
 // Utworzenie nieaktywnej oferty w Allegro na podstawie zaakceptowanego szkicu (D9: publikacja to osobny krok).
 // Operacja ma stały klucz idempotencji (szkic + akceptacja); przy niepewnym wyniku najpierw uzgadniamy stan z Allegro.
 import { allegro, AllegroError, categoryParameters, commissionPreview, hosts, uploadImage, type AllegroAccountRow } from '@/lib/allegroClient';
-import { enforceFixedParameters, toAllegroParameters, type ParamValue } from '@/lib/allegroParams';
+import { enforceFixedParameters, extractEanFromParams, toAllegroParameters, type ParamValue } from '@/lib/allegroParams';
+import { draftChecks } from '@/lib/draftChecks';
+import { catalogErrorText, eanConflictText } from '@/lib/eanCatalog';
 import { buildAllegroDescription, validateOfferContent, type OfferContent } from '@/lib/offerContent';
 import { calculate, DEFAULT_THRESHOLDS, formatPct, meetsThreshold, MIN_PROFIT_NET, requiredMargin, type MarginThreshold } from '@/lib/pricingCalculator';
 import type { CalculationSnapshot } from '@/lib/pricingServer';
 import { freshHandlingTime } from '@/lib/deliverySync';
+import { logDiagnostic, resolvePublishDiagnostics } from '@/lib/diagnosticsServer';
 import { HttpError, supabaseAdmin } from '@/lib/supabase';
 
 type Admin = ReturnType<typeof supabaseAdmin>;
@@ -32,9 +35,9 @@ const DEFAULT_LABEL: Record<string, string> = {
 };
 
 async function failDraft(admin: Admin, draftId: string, op: Operation | null, status: 'ERROR' | 'UNCERTAIN', message: string, details?: unknown) {
-  await admin.from('drafts').update({ status, last_error: message }).eq('id', draftId);
+  const { data: draft } = await admin.from('drafts').update({ status, last_error: message }).eq('id', draftId).select('allegro_account_id').maybeSingle();
   if (op) await admin.from('allegro_operations').update({ status: status === 'ERROR' ? 'failed' : 'uncertain', error: message, response: details ?? null, updated_at: new Date().toISOString() }).eq('id', op.id);
-  await admin.from('diagnostic_events').insert({ module: 'allegro_publish', code: status, message, ref: { draft_id: draftId, operation_id: op?.id ?? null } });
+  await logDiagnostic({ module: 'allegro_publish', code: status, message, accountId: draft?.allegro_account_id ?? null, draftId, operationId: op?.id });
 }
 
 /** Producent i osoba odpowiedzialna z ustawień konta; informacja o bezpieczeństwie: uzgodniony tekst „x”. */
@@ -95,6 +98,7 @@ async function markCreated(admin: Admin, d: Draft, op: Operation, offerId: strin
   if (dErr) throw new Error(`drafts update: ${dErr.message}`);
   await admin.from('allegro_operations').update({ status: 'confirmed', allegro_offer_id: offerId, error: null, updated_at: new Date().toISOString() }).eq('id', op.id);
   await admin.from('work_events').insert({ allegro_account_id: d.allegro_account_id, draft_id: d.id, kind: 'offer_created' });
+  await resolvePublishDiagnostics(d.id);
 }
 
 /**
@@ -104,21 +108,29 @@ async function markCreated(admin: Admin, d: Draft, op: Operation, offerId: strin
 async function publishBlocker(admin: Admin, d: Draft): Promise<string | null> {
   const issues = validateOfferContent(d.content, { brand: typeof d.source_data?.brand === 'string' ? d.source_data.brand : null });
   if (issues.length) return `Opis nie spełnia zasad oferty: ${issues.map((i) => i.message).join('; ')}`;
+  const defs = await categoryParameters(d.allegro_account_id, d.category_id);
+  const checks = await draftChecks(d.allegro_account_id, d.category_id, defs, enforceFixedParameters(defs, d.parameters));
+  if (checks.missingParams.length) return `Uzupełnij wymagane parametry: ${checks.missingParams.join(', ')}.`;
+  if (checks.eanConflict) {
+    await admin.from('drafts').update({ source_data: { ...d.source_data, ...checks } }).eq('id', d.id);
+    return eanConflictText(checks.eanConflict);
+  }
   const input = d.calculation?.input;
   const price = Number(d.price_gross);
   if (!input || d.purchase_gross == null || Math.abs(input.saleGross - price) > 0.005 || Math.abs(input.purchaseGross - Number(d.purchase_gross)) > 0.005
     || input.categoryId !== d.category_id) {
     return 'Kalkulacja nie odpowiada cenie, kosztowi zakupu lub kategorii szkicu — zapisz szkic ponownie i zaakceptuj.';
   }
-  const { data: settings } = await admin.from('pricing_settings').select('delivery_fee_gross, thresholds').maybeSingle();
+  const { data: settings } = await admin.from('pricing_settings').select('delivery_fee_gross, thresholds, min_profit_net').maybeSingle();
+  const minProfitNet = Number(settings?.min_profit_net ?? MIN_PROFIT_NET);
   const thresholds = (settings?.thresholds as MarginThreshold[] | undefined) ?? DEFAULT_THRESHOLDS;
   const commissionGross = await commissionPreview(d.allegro_account_id, d.category_id, price);
   if (Math.abs(commissionGross - input.commissionGross) > 0.005) {
     return `Prowizja Allegro zmieniła się (${input.commissionGross.toFixed(2)} → ${commissionGross.toFixed(2)} zł) — zapisz szkic ponownie i zaakceptuj.`;
   }
   const r = calculate({ saleGross: price, purchaseGross: Number(d.purchase_gross), commissionGross, deliveryFeeGross: Number(settings?.delivery_fee_gross ?? 0) });
-  if (!meetsThreshold(price, r, thresholds)) {
-    return `Marża ${formatPct(r.marginPct)} i zarobek ${r.profitNet.toFixed(2)} zł nie spełniają progu ${requiredMargin(price, thresholds)}% i minimum ${MIN_PROFIT_NET} zł — popraw cenę.`;
+  if (!meetsThreshold(price, r, thresholds, minProfitNet)) {
+    return `Marża ${formatPct(r.marginPct)} i zarobek ${r.profitNet.toFixed(2)} zł nie spełniają progu ${requiredMargin(price, thresholds)}% i minimum ${minProfitNet} zł — popraw cenę.`;
   }
   return null;
 }
@@ -277,7 +289,7 @@ export async function createOfferFromDraft(draftId: string): Promise<CreateResul
     blocker = await publishBlocker(admin, d);
   } catch (e) {
     // Prowizja chwilowo niedostępna: szkic zostaje w obecnym stanie, ponowienie z kolejki sprawdzi go jeszcze raz.
-    return { draftId, status: d.status, error: `Nie udało się sprawdzić marży: ${e instanceof HttpError ? e.message : 'błąd Allegro'}` };
+    return { draftId, status: d.status, error: `Nie udało się sprawdzić szkicu w Allegro: ${e instanceof HttpError ? e.message : 'błąd Allegro'}` };
   }
   if (blocker) {
     await failDraft(admin, d.id, op, 'ERROR', blocker);
@@ -315,8 +327,9 @@ export async function createOfferFromDraft(draftId: string): Promise<CreateResul
     return { draftId, status: 'CREATED_INACTIVE', offerId };
   } catch (e) {
     if (e instanceof AllegroError && e.status < 500 && e.code !== 'NETWORK') {
-      await failDraft(admin, d.id, op, 'ERROR', e.message, e.details);
-      return { draftId, status: 'ERROR', error: e.message };
+      const msg = catalogErrorText(e.details, extractEanFromParams(d.parameters)) ?? e.message;
+      await failDraft(admin, d.id, op, 'ERROR', msg, e.details);
+      return { draftId, status: 'ERROR', error: msg };
     }
     const msg = e instanceof HttpError ? e.message : 'Brak potwierdzenia z Allegro';
     await failDraft(admin, d.id, op, 'UNCERTAIN', `${msg}. Stan zostanie uzgodniony z Allegro przed ponowieniem.`);
@@ -356,8 +369,9 @@ export async function confirmPendingCreate(draftId: string): Promise<CreateResul
     const r = await allegro<unknown>(d.allegro_account_id, `${u.pathname}${u.search}`).catch((e) => e as AllegroError);
     if (r instanceof AllegroError) {
       if (r.status === 404 || r.status === 409) return { draftId, status: 'CREATING' };
-      await failDraft(admin, d.id, op, 'ERROR', r.message, r.details);
-      return { draftId, status: 'ERROR', error: r.message };
+      const msg = catalogErrorText(r.details, extractEanFromParams(d.parameters)) ?? r.message;
+      await failDraft(admin, d.id, op, 'ERROR', msg, r.details);
+      return { draftId, status: 'ERROR', error: msg };
     }
     if (r.status === 202) return { draftId, status: 'CREATING' };
   }

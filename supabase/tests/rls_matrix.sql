@@ -192,6 +192,77 @@ do $$ begin
 exception when others then insert into _results values ('profile_email_immutable_for_client', sqlstate = '42501', sqlerrm);
 end $$;
 
+-- 16. Ceny, archiwum i lista prywatna.
+select pg_temp.logout();
+insert into public.offers (id, allegro_account_id, allegro_offer_id, title)
+  select ('00000000-0000-0000-0000-0000000000' || case code when 'tomify' then 'e1' else 'e2' end)::uuid, id, 'test-' || code, 'TEST' from public.allegro_accounts;
+insert into public.price_proposals (offer_id, allegro_account_id, current_price, proposed_price)
+  select id, allegro_account_id, 50, 60 from public.offers where allegro_offer_id like 'test-%';
+do $$ begin
+  insert into public.price_proposals (offer_id, allegro_account_id, status, current_price)
+    select id, allegro_account_id, 'sending', 50 from public.offers where allegro_offer_id = 'test-tomify';
+  insert into _results values ('one_active_proposal_per_offer', false, 'inserted');
+exception when unique_violation then insert into _results values ('one_active_proposal_per_offer', true, sqlerrm);
+end $$;
+update public.team_memberships set role = 'employee' where user_id = '00000000-0000-0000-0000-0000000000a3';
+select pg_temp.login('00000000-0000-0000-0000-0000000000a3');
+insert into _results select 'employee_sees_own_account_proposals', count(*) = 1, count(*)::text from public.price_proposals p join public.offers o on o.id = p.offer_id where o.allegro_offer_id like 'test-%';
+do $$ declare n int; begin
+  update public.price_proposals set status = 'confirmed';
+  get diagnostics n = row_count;
+  insert into _results values ('client_cannot_decide_proposal_directly', n = 0, n || ' rows');
+exception when others then insert into _results values ('client_cannot_decide_proposal_directly', true, sqlerrm);
+end $$;
+do $$ declare n int; begin
+  update public.offers set archived_at = now() where allegro_offer_id = 'test-tomify';
+  get diagnostics n = row_count;
+  insert into _results values ('employee_cannot_archive_directly', n = 0, n || ' rows');
+exception when others then insert into _results values ('employee_cannot_archive_directly', true, sqlerrm);
+end $$;
+do $$ declare n int; begin
+  update public.pricing_settings set min_profit_net = 0;
+  get diagnostics n = row_count;
+  insert into _results values ('employee_cannot_change_pricing', n = 0, n || ' rows');
+end $$;
+do $$ begin
+  insert into public.monthly_goals (allegro_account_id, month, new_offers) select id, '2026-12-01', 5 from public.allegro_accounts;
+  insert into _results values ('employee_cannot_set_goal', false, 'inserted');
+exception when others then insert into _results values ('employee_cannot_set_goal', true, sqlerrm);
+end $$;
+insert into public.saved_products (dedupe_key, name, amazon_url, marketplace, asin) values ('test:1', 'PRYWATNY', 'https://www.amazon.pl/dp/B0TEST0001', 'amazon.pl', 'B0TEST0001');
+insert into _results select 'owner_sees_saved_product', count(*) = 1, count(*)::text from public.saved_products where dedupe_key = 'test:1';
+do $$ begin
+  insert into public.saved_products (user_id, dedupe_key, name, amazon_url, marketplace, asin) values ('00000000-0000-0000-0000-0000000000a1', 'test:2', 'CUDZY', 'https://www.amazon.pl/dp/B0TEST0002', 'amazon.pl', 'B0TEST0002');
+  insert into _results values ('cannot_save_for_other_user', false, 'inserted');
+exception when others then insert into _results values ('cannot_save_for_other_user', true, sqlerrm);
+end $$;
+-- 17. Stan odczytu alertów: tylko własny i tylko na swoim koncie.
+insert into public.alert_reads (allegro_account_id, alert_id, version) select id, 'test:alert', 'v1' from public.allegro_accounts where code = 'tomify';
+insert into _results select 'own_alert_read_visible', count(*) = 1, count(*)::text from public.alert_reads where alert_id = 'test:alert';
+do $$ begin
+  insert into public.alert_reads (allegro_account_id, alert_id) values (current_setting('test.movimento')::uuid, 'test:alert');
+  insert into _results values ('no_alert_read_on_other_account', false, 'inserted');
+exception when others then insert into _results values ('no_alert_read_on_other_account', true, sqlerrm);
+end $$;
+do $$ begin
+  insert into public.alert_reads (user_id, allegro_account_id, alert_id) select '00000000-0000-0000-0000-0000000000a1', id, 'test:alert' from public.allegro_accounts where code = 'tomify';
+  insert into _results values ('no_alert_read_for_other_user', false, 'inserted');
+exception when others then insert into _results values ('no_alert_read_for_other_user', true, sqlerrm);
+end $$;
+insert into _results select 'employee_offers_only_own_account', count(*) filter (where allegro_account_id = current_setting('test.movimento')::uuid) = 0 and count(*) > 0, count(*)::text from public.offers where allegro_offer_id like 'test-%';
+insert into _results select 'employee_diagnostics_hidden', count(*) = 0, count(*)::text from public.diagnostic_events;
+select pg_temp.login('00000000-0000-0000-0000-0000000000a1');
+insert into _results select 'alert_read_is_per_person', count(*) = 0, count(*)::text from public.alert_reads where alert_id = 'test:alert';
+insert into _results select 'manager_cannot_see_private_list', count(*) = 0, count(*)::text from public.saved_products where dedupe_key = 'test:1';
+do $$ declare n int; begin
+  update public.pricing_settings set min_profit_net = 12;
+  get diagnostics n = row_count;
+  insert into _results values ('manager_changes_pricing', n = 1, n || ' rows');
+end $$;
+select pg_temp.login('00000000-0000-0000-0000-0000000000a4');
+insert into _results select 'outsider_sees_no_proposals', count(*) = 0, count(*)::text from public.price_proposals;
+insert into _results select 'outsider_sees_no_offers_or_drafts', (select count(*) from public.offers) + (select count(*) from public.drafts) = 0, '';
+
 select pg_temp.logout();
 -- Wyjątek na końcu wycofuje całą transakcję i niesie wyniki.
 do $$ begin raise exception 'RESULTS %', (select json_agg(r order by r.test) from _results r); end $$;

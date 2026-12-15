@@ -3,6 +3,7 @@ import { after } from 'next/server';
 // Rejestr ofert konta z danymi kalkulacji ze szkicu (kategoria, koszt Amazon, prowizja, marża) — wspólny dla pulpitu i /offers.
 import { supabaseAdmin, supabaseServer } from '@/lib/supabase';
 import { allegro } from '@/lib/allegroClient';
+import { refreshSoldCounts, SOLD_REFRESH_MS } from '@/lib/allegroImport';
 import { pricingSettings, type CalculationSnapshot } from '@/lib/pricingServer';
 import { meetsThreshold } from '@/lib/pricingCalculator';
 
@@ -15,34 +16,43 @@ export type OfferRow = {
   handlingTime: string | null; deliveryDate: string | null; deliveryReadAt: string | null; deliveryMissing: boolean;
   /** Czas ostatniego odczytu ceny Amazon (odświeżanie przez wtyczkę) lub null, gdy koszt pochodzi ze szkicu. */
   purchaseReadAt: string | null;
+  /** Sztuki sprzedane w ostatnich 30 dniach według Allegro. */
+  sold30d: number;
 };
 
 type AmazonRead = { price: number | null; price_read_at: string | null; delivery_date: string | null; sale_gross: number | null; margin_pct: number | null;
-  below_threshold: boolean | null; error: string | null };
+  profit_net: number | null; error: string | null };
 type Delivery = { delivery_date: string | null; read_at: string | null; error: string | null };
 type Draft = { category_name: string | null; category_path: string | null; purchase_gross: number | null; calculation: CalculationSnapshot | null;
   draft_delivery: Delivery | Delivery[] | null };
 
 /**
- * Oferty konta (bez archiwum). Wyszukiwanie i status filtrujemy w bazie, bo po imporcie konto ma dziesiątki tysięcy ofert;
+ * Oferty konta (bez archiwum). Wyszukiwanie, status i sortowanie robi baza, bo po imporcie konto ma dziesiątki tysięcy ofert;
  * zwracamy najwyżej `limit` wierszy i łączną liczbę pasujących.
  */
-export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | 'status' | 'limit'> & { own?: boolean } = {}, limit = 1000): Promise<OfferRow[] & { total?: number }> {
+export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | 'status' | 'limit' | 'sort'> & { own?: boolean } = {}, limit = 1000): Promise<OfferRow[] & { total?: number }> {
   const sb = await supabaseServer();
   let query = sb.from('offers')
-    .select('id, allegro_offer_id, title, status, price_gross, amazon_url, draft_id, updated_at, image_url, handling_time, handling_read_at, drafts!offers_draft_id_fkey(category_name, category_path, purchase_gross, calculation, draft_delivery(delivery_date, read_at, error)), offer_amazon(price, price_read_at, delivery_date, sale_gross, margin_pct, below_threshold, error)', { count: 'exact' })
+    .select('id, allegro_offer_id, title, status, price_gross, amazon_url, draft_id, updated_at, image_url, sold_30d, handling_time, handling_read_at, drafts!offers_draft_id_fkey(category_name, category_path, purchase_gross, calculation, draft_delivery(delivery_date, read_at, error)), offer_amazon(price, price_read_at, delivery_date, sale_gross, margin_pct, profit_net, error)', { count: 'exact' })
     .eq('allegro_account_id', accountId).is('archived_at', null);
   const q = f.q?.trim().slice(0, 120).replace(/[%_,()*"\\]/g, ' ').trim();
   if (q) query = query.or(`title.ilike.%${q}%,allegro_offer_id.eq.${q.replace(/\D/g, '') || '0'}`);
   // own: tylko oferty utworzone przez Wystawiarkę (pulpit). Bez wyszukiwania rejestr pokazuje 10 najnowszych ofert konta.
   else if (f.own) query = query.not('draft_id', 'is', null);
-  const newest = !q && !f.own;
+  // Marżę da się policzyć tylko dla ofert ze szkicem albo linkiem Amazon, więc sortujemy je wszystkie, a nie wczytane 10 wierszy.
+  const byMargin = f.sort === 'margin';
+  if (byMargin) query = query.or('draft_id.not.is.null,amazon_url.not.is.null');
+  const shown = f.own ? limit : pickLimit(f.limit, q ? 50 : 10);
   if (f.status) query = query.eq('status', f.status);
-  const [{ data, count }, { thresholds }] = await Promise.all([
-    (newest ? query.order('offer_no', { ascending: false, nullsFirst: false }).limit(pickLimit(f.limit, 10))
-      : query.order('updated_at', { ascending: false }).limit(pickLimit(f.limit, limit))),
+  const [{ data, count }, { thresholds, minProfitNet }] = await Promise.all([
+    (f.sort === 'sold' ? query.order('sold_30d', { ascending: false }).order('offer_no', { ascending: false })
+      : f.sort === 'name' ? query.order('title').order('offer_no', { ascending: false })
+      : q || f.own || byMargin ? query.order('updated_at', { ascending: false })
+      : query.order('offer_no', { ascending: false, nullsFirst: false })).limit(byMargin ? limit : shown),
     pricingSettings(),
   ]);
+  // Próg liczymy na bieżąco, żeby zmiana ustawień cen działała od razu, bez czekania na kolejny odczyt Amazon.
+  const below = (price: number, marginPct: number | null, profitNet: number) => !meetsThreshold(price, { marginPct, profitNet }, thresholds, minProfitNet);
   const rows: OfferRow[] & { total?: number } = (data ?? []).map((o) => {
     const d = o.drafts as unknown as Draft | null;
     const del = Array.isArray(d?.draft_delivery) ? d.draft_delivery[0] : d?.draft_delivery;
@@ -60,10 +70,10 @@ export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | '
       amazonUrl: o.amazon_url, draftId: o.draft_id, updatedAt: o.updated_at, imageUrl: o.image_url,
       category: d?.category_name ?? null, topCategory: d?.category_path?.split(' › ')[0] ?? d?.category_name ?? null,
       purchaseGross: a?.price != null ? Number(a.price) : d?.purchase_gross != null ? Number(d.purchase_gross) : null,
-      purchaseReadAt: a?.price != null ? a.price_read_at : null,
+      purchaseReadAt: a?.price != null ? a.price_read_at : null, sold30d: o.sold_30d,
       commissionPct: calc?.commissionPct ?? null, marginPct: margin,
-      // Marża tylko gdy migawka dotyczy aktualnej ceny; próg według jej przedziału i minimalny zarobek 10 zł.
-      belowThreshold: aFresh ? !!a!.below_threshold : margin != null && calc != null && price != null && !meetsThreshold(price, calc, thresholds),
+      // Marża tylko gdy migawka dotyczy aktualnej ceny; próg według jej przedziału i minimalny zarobek z ustawień cen.
+      belowThreshold: aFresh ? below(price!, Number(a!.margin_pct), Number(a!.profit_net)) : margin != null && calc != null && price != null && below(price, calc.marginPct, calc.profitNet),
       handlingTime: o.handling_time, deliveryDate: del?.delivery_date ?? a?.delivery_date ?? null, deliveryReadAt: del?.read_at ?? a?.price_read_at ?? null,
       deliveryMissing: del ? !del.delivery_date && !!del.error : !!a && !a.delivery_date && !!a.error,
     };
@@ -71,6 +81,8 @@ export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | '
   // Odczyt z Allegro po wysłaniu strony: nie wstrzymuje ładowania rejestru (nowe wartości widać przy kolejnym wejściu).
   const stale = (data ?? []).filter((o) => !o.handling_read_at || Date.now() - Date.parse(o.handling_read_at) > 86_400_000).map((o) => o.id);
   if (stale.length) after(() => fillHandlingTimes(accountId, rows, stale));
+  // shortcut: marża liczona w aplikacji, więc porównuje najwyżej 1000 ofert z Amazonem; przy większej liczbie przenieść ją do bazy.
+  if (byMargin) rows.splice(0, rows.length, ...filterOffers(rows, { sort: 'margin' }).slice(0, shown));
   rows.total = count ?? rows.length;
   return rows;
 }
@@ -95,10 +107,23 @@ async function fillHandlingTimes(accountId: string, rows: OfferRow[], staleIds: 
   }
 }
 
+/**
+ * Czas odczytu sprzedaży z Allegro dla konta (dostęp do konta sprawdza wywołujący). Pierwszy odczyt wykonuje od razu,
+ * starszy niż 6 godzin odświeża w tle po wysłaniu strony.
+ */
+export async function soldReadAt(accountId: string): Promise<string | null> {
+  const { data } = await supabaseAdmin().from('allegro_sync_state').select('sold_read_at').eq('allegro_account_id', accountId).maybeSingle();
+  const at = (data?.sold_read_at as string | null | undefined) ?? null;
+  const refresh = () => refreshSoldCounts(accountId).then((r) => r.done).catch((e) => { console.error('refreshSoldCounts', e instanceof Error ? e.message : e); return false; });
+  if (!at) return (await refresh()) ? new Date().toISOString() : null;
+  if (Date.now() - Date.parse(at) > SOLD_REFRESH_MS) after(refresh);
+  return at;
+}
+
 export type OfferFilter = { q?: string; cat?: string; status?: string; sort?: string; limit?: string };
 
 /** Dozwolone liczby wyświetlanych ofert w rejestrze. */
-export const OFFER_LIMITS = [10, 25, 50, 100, 250] as const;
+export const OFFER_LIMITS = [10, 25, 50, 100, 250, 1000] as const;
 const pickLimit = (v: string | undefined, fallback: number) => (OFFER_LIMITS as readonly number[]).includes(Number(v)) ? Number(v) : fallback;
 
 export function filterOffers(rows: OfferRow[], f: OfferFilter) {
@@ -109,6 +134,7 @@ export function filterOffers(rows: OfferRow[], f: OfferFilter) {
     (!f.status || r.status === f.status));
   const by = {
     margin: (a: OfferRow, b: OfferRow) => (a.marginPct ?? Infinity) - (b.marginPct ?? Infinity),
+    sold: (a: OfferRow, b: OfferRow) => b.sold30d - a.sold30d,
     name: (a: OfferRow, b: OfferRow) => a.title.localeCompare(b.title, 'pl'),
   }[f.sort ?? ''];
   return by ? out.sort(by) : out;

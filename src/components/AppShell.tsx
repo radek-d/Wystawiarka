@@ -2,13 +2,14 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
-import { Bell, FilePlus2, FileStack, KeyRound, LayoutGrid, List, Loader2, LogOut, Menu, Settings, Sparkles, Users, X } from 'lucide-react';
+import { Bell, Activity, Bookmark, FilePlus2, FileStack, KeyRound, LayoutGrid, List, Loader2, LogOut, Menu, Percent, Settings, Sparkles, Users, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { switchAccount, signOut } from '@/app/actions';
 import type { Account } from '@/lib/accounts';
 import { ROLE_LABEL } from '@/lib/status';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { DeliveryRefresher } from '@/components/DeliveryRefresher';
+import { useUnreadAlerts } from '@/components/useUnreadAlerts';
 
 type Props = {
   accounts: Account[];
@@ -25,24 +26,28 @@ export function AppShell({ accounts, current, user, children }: Props) {
   const [pending, start] = useTransition();
   const [target, setTarget] = useState<Account | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const unread = useUnreadAlerts(current?.id);
 
   const groups = [
     { label: 'Sprzedaż', items: [
       { href: '/', label: 'Przegląd', icon: LayoutGrid },
       { href: '/offers', label: 'Oferty', icon: List },
       { href: '/lister', label: 'Nowa oferta', icon: FilePlus2 },
+      { href: '/saved', label: 'Moja lista', icon: Bookmark },
       { href: '/drafts', label: 'Szkice', icon: FileStack },
       { href: '/alerts', label: 'Alerty', icon: Bell },
     ] },
     { label: 'Konfiguracja', items: [
       ...(user.fullAccess ? [{ href: '/settings/team', label: 'Zespół', icon: Users }] : []),
       { href: '/settings/defaults', label: 'Ustawienia', icon: Settings },
+      { href: '/settings/pricing', label: 'Ustawienia cen', icon: Percent },
       { href: '/settings/ai', label: 'Generowanie ofert', icon: Sparkles },
+      ...(user.fullAccess ? [{ href: '/diagnostics', label: 'Diagnostyka', icon: Activity }] : []),
     ] },
   ];
   const nav = groups.flatMap((g) => g.items);
-  const isActive = (href: string) => (href === '/' ? pathname === '/' : pathname.startsWith(href));
-  const crumb = nav.find((n) => isActive(n.href))?.label ?? 'Panel';
+  const isActive = (href: string) => (href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`));
+  const crumb = pathname.startsWith('/products/') ? 'Karta produktu' : pathname === '/offers/archive' ? 'Archiwum' : nav.find((n) => isActive(n.href))?.label ?? 'Panel';
 
   function choose(a: Account) {
     if (a.id === current?.id || pending) return;
@@ -93,6 +98,11 @@ export function AppShell({ accounts, current, user, children }: Props) {
                     className={cn('flex items-center gap-2.5 rounded-md px-2 py-1.5 text-[13.5px] transition-colors',
                       active ? 'bg-accent font-medium text-accent-foreground' : 'text-sidebar-foreground hover:bg-sidebar-accent hover:text-foreground')}>
                     <n.icon className={cn('size-4', active ? 'text-primary' : 'text-muted-foreground')} /> {n.label}
+                    {n.href === '/alerts' && !!unread && (
+                      <span className="ml-auto rounded-full bg-primary px-1.5 py-0.5 text-[11px] leading-none font-medium text-primary-foreground tabular-nums">
+                        {unread > 99 ? '99+' : unread}<span className="sr-only"> nieprzeczytanych</span>
+                      </span>
+                    )}
                   </Link>
                 );
               })}
@@ -141,6 +151,10 @@ export function AppShell({ accounts, current, user, children }: Props) {
               Konto: {current.name}
             </span>
           )}
+          <Link href="/alerts?state=unread" className="relative rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground" title="Alerty" aria-label={unread ? `Alerty, nieprzeczytane: ${unread}` : 'Alerty'}>
+            <Bell className="size-4" />
+            {!!unread && <span aria-hidden className="absolute -top-1 -right-1 rounded-full bg-primary px-1 py-0.5 text-[10px] leading-none font-medium text-primary-foreground tabular-nums">{unread > 99 ? '99+' : unread}</span>}
+          </Link>
           <ThemeToggle />
           <DeliveryRefresher />
         </header>

@@ -8,6 +8,7 @@ export type AsyncSuggestInput = {
   commissionAt: (priceGross: number) => Promise<number>;
   deliveryFeeGross?: number;
   thresholds: MarginThreshold[];
+  minProfitNet?: number;
 };
 
 export type AsyncSuggestion = { priceGross: number; commissionGross: number; result: CalcResult; requiredMarginPct: number };
@@ -27,7 +28,7 @@ export async function lowestPrice99(input: AsyncSuggestInput): Promise<AsyncSugg
     const p = price99(n);
     const commissionGross = await commissionAt(p);
     const result = calculate({ saleGross: p, purchaseGross, commissionGross, deliveryFeeGross });
-    return meetsThreshold(p, result, thresholds) ? { priceGross: p, commissionGross, result, requiredMarginPct: requiredMargin(p, thresholds) } : null;
+    return meetsThreshold(p, result, thresholds, input.minProfitNet) ? { priceGross: p, commissionGross, result, requiredMarginPct: requiredMargin(p, thresholds) } : null;
   };
   const linear = async (a: number, b: number) => {
     if (b - a < 2) return true;

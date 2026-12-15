@@ -2,6 +2,7 @@ import 'server-only';
 
 import { allegro } from '@/lib/allegroClient';
 import { handlingTimeFor, parseDeliveryDate } from '@/lib/amazonDelivery';
+import { logDiagnostic } from '@/lib/diagnosticsServer';
 import { supabaseAdmin } from '@/lib/supabase';
 
 /** Odczyt starszy niż tyle godzin jest odświeżany przez wtyczkę. */
@@ -68,7 +69,7 @@ async function applyHandlingTime(draftId: string, accountId: string, offerId: st
   } catch (e) {
     const error = e instanceof Error ? e.message : 'Błąd Allegro';
     await admin.from('allegro_operations').update({ status: 'failed', error, updated_at: new Date().toISOString() }).eq('id', op?.id ?? '');
-    await admin.from('diagnostic_events').insert({ module: 'allegro_handling_time', code: 'FAILED', message: error, ref: { draft_id: draftId, offer_id: offerId } });
+    await logDiagnostic({ module: 'allegro_handling_time', code: 'FAILED', message: error, accountId, draftId, offerId, operationId: op?.id });
     return `błąd: ${error}`;
   }
 }

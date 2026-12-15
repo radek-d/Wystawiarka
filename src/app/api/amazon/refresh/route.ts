@@ -2,6 +2,7 @@
 // trwająca akcja serwera wstrzymuje w Next.js każdą nawigację, więc długie odczyty blokowałyby przełączanie stron.
 import { z } from 'zod';
 import { dueDeliveryChecks, dueOfferAmazonChecks, saveAmazonDelivery, saveOfferAmazonRead } from '@/app/(app)/drafts/actions';
+import { dueSourceChecks, saveSourceRead } from '@/lib/amazonSources';
 import { errorResponse, readJson, requireSession } from '@/lib/supabase';
 
 export const maxDuration = 120;
@@ -16,16 +17,17 @@ export async function GET(req: Request) {
     const q = new URL(req.url).searchParams;
     const account = z.uuid().safeParse(q.get('account'));
     if (q.get('force') === '1' && account.success) {
-      return Response.json({ offers: await dueOfferAmazonChecks(200, { accountId: account.data, force: true }), drafts: [] });
+      return Response.json({ offers: await dueOfferAmazonChecks(200, { accountId: account.data, force: true }), drafts: [], sources: [] });
     }
-    const [offers, drafts] = await Promise.all([dueOfferAmazonChecks(5), dueDeliveryChecks(5)]);
-    return Response.json({ offers, drafts });
+    const [offers, drafts, sources] = await Promise.all([dueOfferAmazonChecks(5), dueDeliveryChecks(5), dueSourceChecks(3)]);
+    return Response.json({ offers, drafts, sources });
   } catch (e) {
     return errorResponse(e);
   }
 }
 
 const Body = z.union([
+  z.object({ sourceId: z.uuid(), product: z.unknown().optional(), error: z.string().max(500).nullish() }),
   z.object({ offerId: z.uuid(), product: z.unknown().optional(), error: z.string().max(500).nullish() }),
   z.object({ draftId: z.uuid(), deliveryText: z.string().max(300).nullable(), error: z.string().max(500).nullish() }),
 ]);
@@ -34,7 +36,7 @@ const Body = z.union([
 export async function POST(req: Request) {
   try {
     const b = await readJson(req, Body);
-    const r = 'offerId' in b ? await saveOfferAmazonRead(b) : await saveAmazonDelivery(b);
+    const r = 'sourceId' in b ? await saveSourceRead(b.sourceId, b) : 'offerId' in b ? await saveOfferAmazonRead(b) : await saveAmazonDelivery(b);
     return Response.json(r);
   } catch (e) {
     return errorResponse(e);

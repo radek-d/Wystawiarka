@@ -130,13 +130,13 @@ export type Suggestion =
   | { ok: true; priceGross: number; commissionGross: number; result: CalcResult; requiredMarginPct: number }
   | { ok: false; reason: 'NO_COMMISSION' | 'NOT_FOUND' };
 
-/** Minimalny zarobek na czysto na sztuce (decyzja szefostwa 2026-12-10), niezależnie od progu marży. */
+/** Domyślny minimalny zarobek na czysto na sztuce (decyzja szefostwa 2026-12-10); bieżąca wartość jest w ustawieniach cen. */
 export const MIN_PROFIT_NET = 10;
 
-/** Zgodność z progiem: rzeczywista marża (pełna precyzja) ≥ próg dla przedziału tej ceny i zarobek na czysto ≥ 10 zł. */
-export function meetsThreshold(priceGross: number, result: CalcResult, thresholds = DEFAULT_THRESHOLDS) {
+/** Zgodność z progiem: rzeczywista marża (pełna precyzja) ≥ próg dla przedziału tej ceny i zarobek na czysto ≥ minimum. */
+export function meetsThreshold(priceGross: number, result: Pick<CalcResult, 'marginPct' | 'profitNet'>, thresholds = DEFAULT_THRESHOLDS, minProfitNet = MIN_PROFIT_NET) {
   return result.marginPct !== null && result.marginPct >= requiredMargin(priceGross, thresholds) - 1e-9
-    && result.profitNet >= MIN_PROFIT_NET - 1e-9;
+    && result.profitNet >= minProfitNet - 1e-9;
 }
 
 /**

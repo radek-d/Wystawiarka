@@ -17,7 +17,8 @@ export async function POST(req: Request) {
   try {
     const b = await readJson(req, Body);
     await requireSession({ accountId: b.account });
-    const { thresholds, deliveryFeeGross } = await pricingSettings();
+    const settings = await pricingSettings();
+    const { thresholds, deliveryFeeGross, minProfitNet } = settings;
 
     const commissionGross = await commissionPreview(b.account, b.categoryId, b.priceGross);
     const result = b.purchaseGross != null
@@ -25,12 +26,12 @@ export async function POST(req: Request) {
       : null;
 
     let suggestion = null;
-    if (b.suggest && b.purchaseGross != null) suggestion = await suggestPrice99(b.account, b.categoryId, b.purchaseGross, deliveryFeeGross, thresholds);
+    if (b.suggest && b.purchaseGross != null) suggestion = await suggestPrice99(b.account, b.categoryId, b.purchaseGross, settings);
 
     return Response.json({
       commissionGross, deliveryFeeGross, result,
-      requiredMarginPct: requiredMargin(b.priceGross, thresholds),
-      meetsThreshold: result ? meetsThreshold(b.priceGross, result, thresholds) : null,
+      requiredMarginPct: requiredMargin(b.priceGross, thresholds), minProfitNet,
+      meetsThreshold: result ? meetsThreshold(b.priceGross, result, thresholds, minProfitNet) : null,
       suggestion, source: 'allegro_offer_fee_preview', readAt: new Date().toISOString(),
     });
   } catch (e) {

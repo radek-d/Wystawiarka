@@ -50,8 +50,7 @@ Oryginalne materiały zachowaj w katalogu projektu. Docelową strukturę poniże
 | `/drafts` | Tworzenie wsadów, postęp każdego produktu oraz kolejka szkiców z brakującymi polami, stanem ręcznego przeglądu i wysyłki do Allegro. |
 | `/notifications` | Powiadomienia i propozycje zmian do zatwierdzenia, grupowane według powiązanych zdarzeń. Dzwonek w górnym pasku pokazuje liczbę nieprzeczytanych powiadomień dla wybranego konta Allegro. |
 | `/lister` | Kreator na jednym ekranie. Na szerokim ekranie pokaż zdjęcia po lewej, formularz i opis w środku oraz kalkulator i działania po prawej. Na węższych ekranach zachowaj tę kolejność sekcji. |
-| `/research` | Szukaj nisz i produktów na podstawie kategorii lub frazy. Porównuj popyt, konkurencję i szacowaną marżę. |
-| `/research/saved` | Prywatna lista zapisanych produktów z notatkami i akcją **Utwórz szkic**. |
+| `/saved` | **Moja lista.** Prywatna lista produktów z amazon.pl: dodawanie wielu linków naraz, notatki, zaznaczanie i **Generuj oferty** na wybranym koncie. Zastępuje `/research` (decyzja w sekcji 6). |
 | `/settings/defaults` | Połączenie Allegro, domyślne wysyłki, zwroty, dane GPSR i ustawienia marki lub katalogu oraz szablony kategorii dla wybranego konta. |
 | `/settings/pricing` | Parametry kalkulatora, progi marży, konfiguracja repricera i cele miesięczne. |
 | `/diagnostics` | Stan usług i harmonogramów, historia wykonań, błędy z przyczyną i następnym krokiem oraz ponawianie wybranych operacji. Widok dla szefostwa i administratora. |
@@ -119,7 +118,7 @@ Pokaż Radkowi i szefostwu widok **Sprawność pracy zespołu**, z zakresem dat 
 
 ### Kategoria i parametry
 
-1. **Podpowiedz kategorię** pobiera z Allegro krótką listę pasujących kategorii i przekazuje ją Claude’owi razem z tytułem i danymi produktu. Claude porządkuje dostępne propozycje i krótko uzasadnia wybór. Zweryfikuj identyfikatory i pokaż nazwę, ścieżkę oraz ID każdej sugestii. Pracownik zatwierdza kategorię lub wybiera ją ręcznie przez numer albo drzewo Allegro. **Decyzja Tomka z 15 grudnia 2026 r.:** kategoria wybrana przez AI i zweryfikowana w Allegro jest od razu zatwierdzona (w kreatorze i we wsadzie), a wybór ręczny z listy, numeru lub drzewa też oznacza zatwierdzenie. Pracownik może ją zmienić przyciskiem „Zmień”.
+1. **Podpowiedz kategorię** pobiera z Allegro krótką listę pasujących kategorii i przekazuje ją Claude’owi razem z tytułem i danymi produktu. Claude porządkuje dostępne propozycje i krótko uzasadnia wybór. Zweryfikuj identyfikatory i pokaż nazwę, ścieżkę oraz ID każdej sugestii. Pracownik zatwierdza kategorię lub wybiera ją ręcznie przez numer albo drzewo Allegro. **Decyzja Tomka z 15 grudnia 2026 r.:** kategoria wybrana przez AI i zweryfikowana w Allegro jest od razu zatwierdzona (w kreatorze i we wsadzie), a wybór ręczny z listy, numeru lub drzewa też oznacza zatwierdzenie. Pracownik może ją zmienić przyciskiem „Zmień”. EAN nigdy nie wskazuje kategorii: wynika ona z tytułu, opisu i rodzaju produktu. Gdy EAN należy w katalogu Allegro do produktu z innej kategorii, aplikacja prosi o poprawienie EAN i nie zmienia kategorii.
 2. Po wyborze pobierz aktualne wymagania Allegro i zbuduj formularz na podstawie typów pól, wartości słownikowych, jednostek oraz warunków obowiązkowości. Sprawdź również wymagania katalogu produktów i dopasowanie istniejącego produktu, gdy występuje.
 3. **Podpowiedz parametry** przekazuje Claude’owi dane produktu i definicje pól wybranej kategorii. Dla każdej sugestii zwróć identyfikator parametru, proponowaną wartość lub identyfikator słownikowy oraz fragment źródła, który ją potwierdza. Sprawdź typ, jednostkę, zakres i dopuszczalne wartości przed uzupełnieniem formularza. Zapisane ustawienia konta i pola już wpisane przez pracownika mają pierwszeństwo. Pola bez potwierdzonych danych pozostają do uzupełnienia. Po zmianie kategorii ponownie sprawdź parametry, wymagania katalogowe i prowizję.
 
@@ -195,6 +194,8 @@ W nowym szkicu zweryfikuj kategorię i parametry, wczytaj ustawienia i szablon k
 - Wyślij oba zatwierdzone żądania przy użyciu właściwych połączeń Allegro. Zapisz osobno wynik dla Tomify i Movimento. Przy częściowym powodzeniu pokaż, która cena została zmieniona, i umożliw ponowienie drugiego żądania po uzgodnieniu aktualnego stanu. Przy zmianie danych wpływających na wycenę zastosuj ponowną akceptację zmienionego zakresu.
 
 ## 6. Wyszukiwanie nisz i zapisane produkty
+
+**Decyzja Tomka z 15 grudnia 2026 r.:** wyszukiwarka nisz i podsumowania nisz z AI są usunięte i nie należy ich budować. Wymagania poniżej oraz wzmianki o niszach w innych sekcjach dotyczą dawnego zakresu. Obowiązuje **Moja lista** (`/saved`): pracownik wkleja linki amazon.pl, zaznacza produkty i przyciskiem **Generuj oferty** wysyła je do automatycznej kolejki szkiców na wybranym koncie. Produkt, który ma już szkic na tym koncie, nie dostaje drugiego. Lista jest prywatna (RLS).
 
 ### Wyszukiwarka nisz
 

@@ -1,0 +1,40 @@
+// Reguły propozycji i akceptacji cen (czysta logika, testowana w priceRules.test.ts).
+export type ProposalVersion = { current_price: number | string; proposed_price: number | string | null; purchase_gross: number | string | null };
+
+const same = (a: number | string | null, b: number | string | null) =>
+  a == null || b == null ? a == null && b == null : Math.abs(Number(a) - Number(b)) < 0.005;
+export const sameProposal = (a: ProposalVersion, b: ProposalVersion) =>
+  same(a.current_price, b.current_price) && same(a.proposed_price, b.proposed_price) && same(a.purchase_gross, b.purchase_gross);
+
+/**
+ * Co zrobić z propozycją po przeliczeniu marży. `last` to najnowszy wiersz propozycji tej oferty.
+ * Ta sama sytuacja nie tworzy drugiej propozycji, także gdy człowiek już ją odrzucił.
+ */
+export function nextProposalStep(last: (ProposalVersion & { status: string }) | null, now: ProposalVersion & { below: boolean }): 'none' | 'resolve' | 'create' | 'replace' {
+  if (last && (last.status === 'sending' || last.status === 'uncertain')) return 'none';
+  if (!now.below) return last?.status === 'open' ? 'resolve' : 'none';
+  if (last && (last.status === 'open' || last.status === 'rejected') && sameProposal(last, now)) return 'none';
+  return last?.status === 'open' ? 'replace' : 'create';
+}
+
+/** Koszt zakupu z odczytu starszego niż tyle godzin nie jest podstawą do zmiany ceny. */
+export const COST_FRESH_HOURS = 48;
+export const costIsStale = (readAt: string | null, now = Date.now()) => !readAt || now - Date.parse(readAt) > COST_FRESH_HOURS * 3_600_000;
+
+export type ApprovalCheck = {
+  legacy: boolean; legacyConsent: boolean; fullAccess: boolean; meetsThreshold: boolean; acceptBelow: boolean;
+  costStale: boolean; costChanged: boolean; priceChanged: boolean; samePrice: boolean;
+};
+
+/** Powód, dla którego zatwierdzonej ceny nie wolno wysłać do Allegro, albo null. reload: dane w oknie trzeba wczytać od nowa. */
+export function approvalBlocker(c: ApprovalCheck): { error: string; reload?: true } | null {
+  if (c.priceChanged) return { error: 'Cena w Allegro zmieniła się od otwarcia okna. Sprawdź nowe wyliczenie i zatwierdź ponownie.', reload: true };
+  if (c.costChanged) return { error: 'Koszt zakupu zmienił się od otwarcia okna. Sprawdź nowe wyliczenie i zatwierdź ponownie.', reload: true };
+  if (c.costStale) return { error: `Odczyt ceny Amazon jest starszy niż ${COST_FRESH_HOURS} godzin. Odśwież ceny Amazon i spróbuj ponownie.` };
+  if (c.samePrice) return { error: 'Nowa cena jest taka sama jak obecna.' };
+  if (c.legacy && !c.fullAccess) return { error: 'Cenę starej oferty spoza Wystawiarki może zmienić tylko szefostwo lub administrator.' };
+  if (c.legacy && !c.legacyConsent) return { error: 'To stara oferta spoza Wystawiarki — zaznacz zgodę na zmianę jej ceny w Allegro.' };
+  if (!c.meetsThreshold && !c.fullAccess) return { error: 'Cenę poniżej progu marży może zatwierdzić tylko szefostwo lub administrator.' };
+  if (!c.meetsThreshold && !c.acceptBelow) return { error: 'Cena jest poniżej progu marży — potwierdź to zaznaczeniem albo podnieś cenę.' };
+  return null;
+}

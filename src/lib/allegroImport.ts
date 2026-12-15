@@ -3,18 +3,20 @@ import 'server-only';
 // nieaktywne i zakończone. Aktualizuje wpisy po parze (konto, numer oferty), także zarchiwizowane;
 // nie rusza powiązań Amazon, szkicu ani archiwum. Oferty, których Allegro już nie zwraca, dostają status DELETED.
 import { allegro, AllegroError } from '@/lib/allegroClient';
+import { logDiagnostic, resolveSyncDiagnostics } from '@/lib/diagnosticsServer';
 import { supabaseAdmin } from '@/lib/supabase';
 
 const PAGE = 1000;
 const SYNC_LEASE_MS = 5 * 60_000;
 const activeSyncs = new Set<string>();
 
-type ListedOffer = { id: string; name: string; primaryImage?: { url?: string } | null; category?: { id: string }; sellingMode?: { price?: { amount: string } }; publication?: { status?: string; startedAt?: string | null } };
+type ListedOffer = { id: string; name: string; primaryImage?: { url?: string } | null; category?: { id: string }; sellingMode?: { price?: { amount: string } }; stock?: { sold?: number | null }; publication?: { status?: string; startedAt?: string | null } };
 type Listing = { offers: ListedOffer[]; totalCount: number };
 
 const toRow = (account: string, o: ListedOffer) => ({
   allegro_account_id: account, allegro_offer_id: o.id, title: o.name, status: o.publication?.status ?? null,
   price_gross: o.sellingMode?.price?.amount != null ? Number(o.sellingMode.price.amount) : null,
+  sold_30d: o.stock?.sold ?? 0,
   category_id: o.category?.id ?? null, image_url: o.primaryImage?.url ?? null, started_at: o.publication?.startedAt ?? null, updated_at: new Date().toISOString(),
 });
 
@@ -70,6 +72,47 @@ async function newestEventId(account: string, deadline?: number, maxPages = 100)
   return last;
 }
 
+/** Co tyle odświeżamy liczby sprzedaży. Zdarzenia ofert obejmują tylko zmienione oferty, a sprzedaż z 30 dni zmienia się też sama z upływem czasu. */
+export const SOLD_REFRESH_MS = 6 * 3_600_000;
+
+/**
+ * Sprzedaż z ostatnich 30 dni (stock.sold) dla całego konta, tylko odczyt: lista posortowana malejąco po sprzedaży,
+ * czytana do pierwszej strony z zerem. Pozostałe oferty dostają 0. Nie zmienia updated_at (to czas zmiany oferty).
+ */
+export async function refreshSoldCounts(account: string, deadline?: number): Promise<{ done: boolean; sold: number }> {
+  const admin = supabaseAdmin();
+  const sold = new Map<string, number>();
+  for (let offset = 0; ; offset += PAGE) {
+    if (deadline !== undefined && Date.now() > deadline) return { done: false, sold: sold.size };
+    const { data } = await allegro<Listing>(account, '/sale/offers', { query: { sort: '-stock.sold', limit: String(PAGE), offset: String(offset) } });
+    for (const o of data.offers) if (o.stock?.sold) sold.set(o.id, o.stock.sold);
+    if (data.offers.length < PAGE || !data.offers[data.offers.length - 1].stock?.sold) break;
+  }
+  // Tylko oferty, które już są w rejestrze: nowe dodaje import i zdarzenia.
+  const known: { id: string; allegro_offer_id: string; sold_30d: number }[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await admin.from('offers').select('id, allegro_offer_id, sold_30d').eq('allegro_account_id', account).gt('sold_30d', 0)
+      .order('id').range(from, from + PAGE - 1);
+    if (error) throw new Error(`offers sold: ${error.message}`);
+    known.push(...(data ?? []));
+    if ((data ?? []).length < PAGE) break;
+  }
+  const before = new Map(known.map((k) => [k.allegro_offer_id, k.sold_30d]));
+  const byCount = new Map<number, string[]>();
+  const put = (n: number, id: string) => { const ids = byCount.get(n); if (ids) ids.push(id); else byCount.set(n, [id]); };
+  for (const [id, n] of sold) if (before.get(id) !== n) put(n, id);
+  for (const id of before.keys()) if (!sold.has(id)) put(0, id);
+  for (const [n, ids] of byCount) {
+    for (let i = 0; i < ids.length; i += 200) {
+      const { error } = await admin.from('offers').update({ sold_30d: n }).eq('allegro_account_id', account).in('allegro_offer_id', ids.slice(i, i + 200));
+      if (error) throw new Error(`offers sold: ${error.message}`);
+    }
+  }
+  // Bez updated_at: to pole jest dzierżawą synchronizacji i wstrzymałoby jej następne uruchomienie.
+  await admin.from('allegro_sync_state').update({ sold_read_at: new Date().toISOString() }).eq('allegro_account_id', account);
+  return { done: true, sold: sold.size };
+}
+
 type ImportResult = { imported: number; total: number; done: boolean; skipped?: boolean };
 
 async function runImportAssortment(account: string, deadline?: number): Promise<ImportResult> {
@@ -103,7 +146,7 @@ async function runImportAssortment(account: string, deadline?: number): Promise<
   for (let guard = 0; guard < 200; guard++) {
     if (late()) return { imported, total, done: false };
     const { data: stale, error: sErr } = await admin.from('offers').select('allegro_offer_id').eq('allegro_account_id', account)
-      .lt('updated_at', startedAt).is('archived_at', null).or('status.is.null,status.neq.DELETED').limit(500);
+      .lt('updated_at', startedAt).or('status.is.null,status.neq.DELETED').limit(500);
     if (sErr) throw new Error(`offers: ${sErr.message}`);
     if (!stale?.length) break;
     await refreshOffers(account, stale.map((r) => r.allegro_offer_id as string));
@@ -208,7 +251,7 @@ export async function syncAccountEvents(account: string, deadline?: number): Pro
 export async function refreshAllAssortments(deadline?: number) {
   const admin = supabaseAdmin();
   const { data: conns } = await admin.from('allegro_connections').select('allegro_account_id').eq('status', 'connected');
-  const { data: states } = await admin.from('allegro_sync_state').select('allegro_account_id, last_sync_at');
+  const { data: states } = await admin.from('allegro_sync_state').select('allegro_account_id, last_sync_at, sold_read_at');
   const lastSync = new Map((states ?? []).map((s) => [s.allegro_account_id as string, (s.last_sync_at as string | null) ?? '']));
   const accounts = (conns ?? []).map((c) => c.allegro_account_id as string)
     .sort((a, b) => (lastSync.get(a) ?? '').localeCompare(lastSync.get(b) ?? ''));
@@ -216,11 +259,18 @@ export async function refreshAllAssortments(deadline?: number) {
   for (const account of accounts) {
     if (deadline !== undefined && Date.now() > deadline) { results.push({ account, ok: true, skipped: true }); continue; }
     try {
-      results.push({ account, ok: true, ...(await syncAccountEvents(account, deadline)) });
+      const r = await syncAccountEvents(account, deadline);
+      if (r.done) await resolveSyncDiagnostics(account);
+      results.push({ account, ok: true, ...r });
+      const soldAt = (states ?? []).find((s) => s.allegro_account_id === account)?.sold_read_at as string | null | undefined;
+      if (r.done && (!soldAt || Date.now() - Date.parse(soldAt) > SOLD_REFRESH_MS)) {
+        // Błąd odczytu sprzedaży nie oznacza błędu synchronizacji ofert; następne uruchomienie spróbuje ponownie.
+        await refreshSoldCounts(account, deadline).catch((e) => console.error('refreshSoldCounts', e instanceof Error ? e.message : e));
+      }
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Nieznany błąd';
       await admin.from('allegro_sync_state').upsert({ allegro_account_id: account, last_error: message, updated_at: new Date().toISOString() });
-      await admin.from('diagnostic_events').insert({ module: 'allegro_sync', code: 'SYNC_EVENTS_FAILED', message, allegro_account_id: account });
+      await logDiagnostic({ module: 'allegro_sync', code: 'SYNC_EVENTS_FAILED', message, accountId: account });
       results.push({ account, ok: false, error: message });
     }
   }

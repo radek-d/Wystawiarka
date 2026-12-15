@@ -5,9 +5,11 @@ import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { allegro, AllegroError, categoryParameters, productsByGtin } from '@/lib/allegroClient';
 import { autoMatchParameters, extractEanFromParams, isValidGtin, normalizeGtin, type ParamValue } from '@/lib/allegroParams';
-import { applyEanToParameters, fillEmpty, parseBatchAmazonUrls } from '@/lib/autoQueueHelpers';
+import { applyEanToParameters, canResume, fillEmpty, parseAutoQueue, parseBatchAmazonUrls, QUEUE_STALE_MS } from '@/lib/autoQueueHelpers';
 import { confirmPendingCreate, createOfferFromDraft } from '@/lib/offerPublisher';
 import { DELIVERY_REFRESH_HOURS, recordDelivery } from '@/lib/deliverySync';
+import { draftChecks } from '@/lib/draftChecks';
+import { eanConflictText, findEanConflict, type CatalogProduct } from '@/lib/eanCatalog';
 import { ExtensionAmazonPayloadSchema, normalizeAmazonUrl, normalizeExtensionProduct } from '@/lib/amazonSource';
 import type { ProductFacts } from '@/lib/offerContent';
 import { recordOfferAmazon } from '@/lib/offerAmazonSync';
@@ -161,7 +163,7 @@ export async function createQueuedDrafts(input: {
       allegro_account_id: parsedInput.accountId,
       status: 'DRAFT' as const,
       amazon_url: item.url,
-      source_data: { autoQueue: { state: 'queued', step: 'Oczekuje w kolejce' } },
+      source_data: { autoQueue: { state: 'queued', step: 'Oczekuje w kolejce', updatedAt: new Date().toISOString(), ...(parsedInput.skipExisting ? { variant: true } : {}) } },
     }));
 
     const { data: inserted, error } = await sb.from('drafts').insert(rows).select('id, amazon_url');
@@ -181,6 +183,32 @@ export async function createQueuedDrafts(input: {
     if (e instanceof z.ZodError) return { ok: false, error: 'Nieprawidłowe dane kolejki.' };
     return { ok: false, error: message(e) };
   }
+}
+
+const ClaimInput = z.object({ draftId: z.uuid(), manual: z.boolean().default(false) });
+
+/**
+ * Rezerwuje szkic dla jednej karty przeglądarki przed rozpoczęciem pracy. Zapis przechodzi tylko wtedy, gdy stan kolejki
+ * nie zmienił się od odczytu, więc z dwóch kart (lub komputerów) pracę zaczyna jedna. Samoczynne wznowienie nie rusza
+ * szkicu, który ma już opis albo inny status: ktoś mógł go dokończyć ręcznie.
+ */
+export async function claimQueuedDraft(input: z.input<typeof ClaimInput>): Promise<boolean> {
+  const { draftId, manual } = ClaimInput.parse(input);
+  await requireSession();
+  const sb = await supabaseServer();
+  const { data: draft } = await sb.from('drafts').select('allegro_account_id, status, source_data, has_content:content->title').eq('id', draftId).maybeSingle();
+  if (!draft) return false;
+  await requireSession({ accountId: draft.allegro_account_id });
+  const aq = parseAutoQueue(draft.source_data);
+  const now = Date.now();
+  if (!aq) return false;
+  if (manual ? aq.state === 'running' && now - Date.parse(aq.updatedAt ?? '') < QUEUE_STALE_MS : draft.status !== 'DRAFT' || draft.has_content != null || !canResume(aq, now)) return false;
+  let q = sb.from('drafts').update({
+    source_data: { ...(draft.source_data as Record<string, unknown>), autoQueue: { ...aq, state: 'running', step: '1/5 Pobieranie z Amazon…', error: null, updatedAt: new Date(now).toISOString() } },
+  }).eq('id', draftId).eq('source_data->autoQueue->>state', aq.state);
+  q = aq.updatedAt ? q.eq('source_data->autoQueue->>updatedAt', aq.updatedAt) : q.is('source_data->autoQueue->>updatedAt', null);
+  const { data: claimed } = await q.select('id');
+  return !!claimed?.length;
 }
 
 const UpdateAutoQueueStageInput = z.object({
@@ -222,6 +250,7 @@ export async function updateAutoQueueStage(input: z.input<typeof UpdateAutoQueue
       step: parsed.step,
       error: parsed.error ?? null,
       updatedAt: new Date().toISOString(),
+      ...(parseAutoQueue(prevSource)?.variant ? { variant: true } : {}),
     },
   };
 
@@ -246,7 +275,7 @@ const QuickFieldsInput = z.object({
   priceGross: z.number().positive().max(1_000_000).nullish(),
 });
 
-const EDITABLE_STATUSES = new Set(['DRAFT', 'PENDING_APPROVAL', 'NEEDS_FIX']);
+const EDITABLE_STATUSES = new Set(['DRAFT', 'PENDING_APPROVAL', 'NEEDS_FIX', 'ERROR']);
 
 export async function setDraftQuickFields(input: {
   draftId: string;
@@ -261,6 +290,8 @@ export async function setDraftQuickFields(input: {
       marginPct: number | null;
       meetsThreshold: boolean | null;
       requiredMarginPct: number | null;
+      /** Powód, dla którego Allegro odrzuciłoby szkic z tym kodem EAN, albo null. */
+      blocker: string | null;
     }
   | { ok: false; error: string }
 > {
@@ -270,7 +301,7 @@ export async function setDraftQuickFields(input: {
     const sb = await supabaseServer();
     const { data: draft } = await sb
       .from('drafts')
-      .select('id, allegro_account_id, status, category_id, parameters, price_gross, purchase_gross, calculation, updated_at')
+      .select('id, allegro_account_id, status, category_id, parameters, price_gross, purchase_gross, calculation, source_data, updated_at')
       .eq('id', parsed.draftId)
       .maybeSingle();
     if (!draft) return { ok: false, error: 'Nie znaleziono szkicu' };
@@ -285,6 +316,7 @@ export async function setDraftQuickFields(input: {
     let nextEan = extractEanFromParams(nextParams, defs);
 
     const patch: Record<string, unknown> = {};
+    let blocker: string | null = null;
 
     if (parsed.ean !== undefined) {
       const applied = applyEanToParameters(nextParams, defs, parsed.ean ?? '');
@@ -292,6 +324,11 @@ export async function setDraftQuickFields(input: {
       nextParams = applied.parameters;
       nextEan = applied.ean;
       patch.parameters = nextParams;
+      if (defs.length) {
+        const checks = await draftChecks(draft.allegro_account_id, draft.category_id, defs, nextParams);
+        patch.source_data = { ...(draft.source_data as Record<string, unknown> | null), ...checks };
+        blocker = checks.eanConflict ? eanConflictText(checks.eanConflict) : checks.missingParams.length ? `Uzupełnij wymagane parametry: ${checks.missingParams.join(', ')}.` : null;
+      }
     }
 
     const prevPrice = draft.price_gross != null ? Number(draft.price_gross) : null;
@@ -311,6 +348,8 @@ export async function setDraftQuickFields(input: {
 
     let updatedAt: string = draft.updated_at;
     if (Object.keys(patch).length > 0) {
+      // Poprawiony szkic po błędzie lub zwrocie wraca do decyzji (baza nie przyjmuje zapisu z dawnym statusem).
+      if (draft.status === 'ERROR' || draft.status === 'NEEDS_FIX') Object.assign(patch, { status: 'PENDING_APPROVAL', last_error: null });
       const { data: updated, error } = await sb
         .from('drafts')
         .update(patch)
@@ -332,6 +371,7 @@ export async function setDraftQuickFields(input: {
       marginPct: nextCalc?.result?.marginPct ?? null,
       meetsThreshold: nextCalc?.meetsThreshold ?? null,
       requiredMarginPct: nextCalc?.requiredMarginPct ?? null,
+      blocker,
     };
   } catch (e) {
     if (e instanceof z.ZodError) return { ok: false, error: 'Sprawdź podane wartości (cena musi być dodatnia, kod EAN poprawny).' };
@@ -341,17 +381,18 @@ export async function setDraftQuickFields(input: {
 
 /** Czy EAN jest już zajęty w katalogu Allegro (konto szkicu). Tylko odczyt z Allegro. */
 export async function eanInCatalog(input: { draftId: string; ean: string }): Promise<
-  { ok: true; products: { id: string; name: string; category: string }[] } | { ok: false; error: string }
+  { ok: true; products: CatalogProduct[]; conflict: boolean } | { ok: false; error: string }
 > {
   try {
     const ean = normalizeGtin(input.ean);
-    if (!isValidGtin(ean)) return { ok: true, products: [] };
+    if (!isValidGtin(ean)) return { ok: true, products: [], conflict: false };
     await requireSession();
     const sb = await supabaseServer();
-    const { data: draft } = await sb.from('drafts').select('allegro_account_id').eq('id', input.draftId).maybeSingle();
+    const { data: draft } = await sb.from('drafts').select('allegro_account_id, category_id').eq('id', input.draftId).maybeSingle();
     if (!draft) return { ok: false, error: 'Nie znaleziono szkicu' };
     await requireSession({ accountId: draft.allegro_account_id });
-    return { ok: true, products: await productsByGtin(draft.allegro_account_id, ean) };
+    const products = await productsByGtin(draft.allegro_account_id, ean);
+    return { ok: true, products, conflict: !!draft.category_id && !!findEanConflict(products, ean, draft.category_id) };
   } catch (e) {
     return { ok: false, error: message(e) };
   }
@@ -406,7 +447,7 @@ export async function dueDeliveryChecks(limit = 5): Promise<{ draftId: string; u
 }
 
 /**
- * Oferty z linkiem amazon.pl do odczytu ceny i terminu dostawy (z Wystawiarki i stare z dopisanym linkiem), najdawniej sprawdzane najpierw.
+ * Oferty z linkiem amazon.pl (także z archiwum, dopóki są w Allegro) do odczytu ceny i terminu dostawy (z Wystawiarki i stare z dopisanym linkiem), najdawniej sprawdzane najpierw.
  * Każda najwyżej co DELIVERY_REFRESH_HOURS godzin, czyli około 4 razy na dobę. Wybrane od razu oznacza jako sprawdzane.
  */
 export async function dueOfferAmazonChecks(limit = 5, opts: { accountId?: string; force?: boolean } = {}): Promise<{ offerId: string; url: string }[]> {
@@ -414,7 +455,7 @@ export async function dueOfferAmazonChecks(limit = 5, opts: { accountId?: string
   const sb = await supabaseServer();
   // shortcut: 1000 ofert z linkiem na zapytanie; przy większej liczbie przenieść wybór do funkcji SQL z blokadą.
   const { data: offers } = await sb.from('offers').select('id, allegro_account_id, amazon_url')
-    .like('amazon_url', 'https://www.amazon.pl/%').is('archived_at', null).not('status', 'in', '("DELETED","ENDED")')
+    .like('amazon_url', 'https://www.amazon.pl/%').not('status', 'in', '("DELETED","ENDED")')
     .match(opts.accountId ? { allegro_account_id: opts.accountId } : {}).limit(1000);
   if (!offers?.length) return [];
   const { data: checks } = await sb.from('offer_amazon').select('offer_id, checked_at').in('offer_id', offers.map((o) => o.id));

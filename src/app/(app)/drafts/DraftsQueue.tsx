@@ -10,7 +10,8 @@ import { DRAFT_STATUS } from '@/lib/status';
 import { formatPct, formatPLN } from '@/lib/pricingCalculator';
 import { safeHttpsUrl } from '@/lib/safeUrl';
 import { approveDrafts, checkAllegroState, deleteDraft, returnForFix, type ItemResult } from './actions';
-import { AutoQueuePanel, useAutoQueueRunner, type AutoQueueMeta } from './AutoQueuePanel';
+import type { AutoQueueMeta } from '@/lib/autoQueueHelpers';
+import { AutoQueuePanel, useAutoQueueRunner } from './AutoQueuePanel';
 import { QuickReviewCard } from './QuickReviewCard';
 import { deliveryDayLabel, handlingLabel } from '@/lib/amazonDelivery';
 
@@ -33,9 +34,11 @@ export type QueueRow = {
   author: string;
   amazonUrl: string | null;
   ean: string;
+  eanConflict: string | null;
   amazonGallery: string[];
   autoQueue: AutoQueueMeta | null;
   canDelete: boolean;
+  mine: boolean;
   delivery: { delivery_date: string | null; handling_time: string | null; read_at: string | null; error: string | null } | null;
 };
 
@@ -50,7 +53,7 @@ const TABS = [
 
 const REASONS = { images: 'Zdjęcia', category: 'Kategoria', parameters: 'Parametry', price: 'Cena', content: 'Treść opisu', other: 'Inne' } as const;
 
-const QUICK_REVIEW_STATUSES = new Set(['PENDING_APPROVAL', 'DRAFT', 'NEEDS_FIX']);
+const QUICK_REVIEW_STATUSES = new Set(['PENDING_APPROVAL', 'DRAFT', 'NEEDS_FIX', 'ERROR']);
 
 export function DraftsQueue({
   rows,
@@ -76,7 +79,8 @@ export function DraftsQueue({
   const [results, setResults] = useState<Record<string, ItemResult>>({});
   const [pending, start] = useTransition();
 
-  const runner = useAutoQueueRunner({ accountId: account.id, aiEnabled, aiProvider, chatgpt });
+  const stored = useMemo(() => rows.map((r) => ({ draftId: r.id, url: safeHttpsUrl(r.amazonUrl), meta: r.autoQueue, mine: r.mine })), [rows]);
+  const runner = useAutoQueueRunner({ accountId: account.id, aiEnabled, aiProvider, chatgpt, stored });
 
   const visible = useMemo(() => {
     const t = TABS.find((x) => x.key === tab)!;
@@ -119,7 +123,7 @@ export function DraftsQueue({
               const aq = runner.liveStages[r.id] ?? r.autoQueue;
               const isQuickReviewable = QUICK_REVIEW_STATUSES.has(r.status);
               const isExpanded = isQuickReviewable && expanded.has(r.id);
-              const canRetryAuto = !!amazonHref && !!aq && (aq.state === 'queued' || aq.state === 'error') && !runner.activeIds.includes(r.id);
+              const canRetryAuto = !!amazonHref && !!aq && (aq.state === 'error' || (aq.state !== 'ready' && !runner.liveStages[r.id])) && !runner.activeIds.includes(r.id);
 
               return (
                 <li key={r.id} id={`draft-${r.id}`} className="scroll-mt-4 rounded-xl border bg-background p-3">
@@ -161,6 +165,7 @@ export function DraftsQueue({
                       </div>
                       {aq?.error && <p role="alert" className="text-xs text-bad">{aq.error}</p>}
                       {r.missing.length > 0 && <p className="text-xs text-warn">Brakuje: {r.missing.join(', ')}</p>}
+                      {r.eanConflict && !res?.error && !r.lastError && <p role="alert" className="text-xs text-bad">{r.eanConflict}</p>}
                       {(res?.error || r.lastError) && <p role="alert" className="text-xs text-bad">{res?.error ?? r.lastError}</p>}
                       {!res?.error && DRAFT_STATUS[r.status]?.hint && <p className="text-xs text-muted-foreground">Następny krok: {DRAFT_STATUS[r.status].hint}</p>}
                     </div>
@@ -172,7 +177,7 @@ export function DraftsQueue({
                           onClick={() => toggleExpand(r.id)}
                           aria-expanded={isExpanded}
                         >
-                          Szybka weryfikacja (Zdjęcia · Cena · EAN)
+                          {r.eanConflict ? 'Popraw EAN' : 'Szybka weryfikacja (Zdjęcia · Cena · EAN)'}
                           {isExpanded ? <ChevronUp className="ml-1 size-3.5" /> : <ChevronDown className="ml-1 size-3.5" />}
                         </Button>
                       )}
@@ -228,6 +233,11 @@ export function DraftsQueue({
                         setApproving([{ ...r, updatedAt: fresh.updatedAt, price: fresh.price, reviewed: true }]);
                       }}
                       onChanged={() => router.refresh()}
+                      onFixed={() => {
+                        // Poprawiony szkic przechodzi z „W Allegro” lub „W edycji” do decyzji; pokazujemy go tam od razu.
+                        setResults((p) => Object.fromEntries(Object.entries(p).filter(([id]) => id !== r.id)));
+                        if (tab !== 'all') setTab('decide');
+                      }}
                     />
                   )}
                 </li>

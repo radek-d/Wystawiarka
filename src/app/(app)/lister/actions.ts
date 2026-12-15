@@ -6,6 +6,7 @@ import { ACCOUNT_COOKIE } from '@/lib/accounts';
 import { AllegroError, categoryParameters } from '@/lib/allegroClient';
 import { enforceFixedParameters } from '@/lib/allegroParams';
 import { normalizeAmazonUrl } from '@/lib/amazonSource';
+import { draftChecks } from '@/lib/draftChecks';
 import { OfferContentSchema, validateOfferContent } from '@/lib/offerContent';
 import { calculationSnapshot } from '@/lib/pricingServer';
 import { HttpError, requireSession, supabaseServer } from '@/lib/supabase';
@@ -102,9 +103,11 @@ export async function saveDraft(raw: SaveDraftInput): Promise<SaveResult> {
     const defs = i.category ? await categoryParameters(accountId, i.category.id).catch(() => []) : [];
     const parameters = enforceFixedParameters(defs, i.parameters);
 
+    const checks = await draftChecks(accountId, i.category?.id ?? null, defs, parameters);
+
     const title = i.content?.title ?? i.title ?? null;
     const row = {
-      amazon_source_id: amazonSourceId, amazon_url: amazonUrl, source_data: i.sourceData,
+      amazon_source_id: amazonSourceId, amazon_url: amazonUrl, source_data: { ...i.sourceData, ...checks },
       title, content: i.content ?? null,
       category_id: i.category?.id ?? null, category_name: i.category?.name ?? null, category_path: i.category?.path ?? null,
       category_confirmed: i.category?.confirmed ?? false,
@@ -134,6 +137,8 @@ export async function saveDraft(raw: SaveDraftInput): Promise<SaveResult> {
     if (!i.priceGross) missing.push('cena');
     if (i.purchaseGross == null) missing.push('koszt zakupu');
     if (!calculation) missing.push('kalkulacja z prowizją');
+    if (checks.missingParams.length) missing.push(`parametry: ${checks.missingParams.join(', ')}`);
+    if (checks.eanConflict) missing.push('właściwy EAN (obecny należy do innego produktu)');
     return { ok: true, draftId: saved.id, accountId, status: saved.status, updatedAt: saved.updated_at, calculationError, missing };
   } catch (e) {
     if (e instanceof z.ZodError) return { ok: false, error: 'Nieprawidłowe dane formularza' };

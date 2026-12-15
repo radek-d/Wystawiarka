@@ -10,6 +10,7 @@ import { buttonVariants } from '@/components/ui/button';
 import { AutoSubmit } from '@/components/AutoSubmit';
 import { TopScroll } from '@/components/TopScroll';
 import { EditOfferButton, ReadAmazonButton, RemoveOfferButton } from '@/app/(app)/offers/OfferActions';
+import { ArchiveButton, ProductCardButton } from '@/app/(app)/offers/archive/ArchiveActions';
 import { OfferPreview } from '@/components/OfferPreview';
 
 export const OFFER_STATUS: Record<string, { label: string; tone: 'ok' | 'neutral' | 'warn' }> = {
@@ -32,20 +33,21 @@ export function OfferFilters({ categories, value }: { categories: string[]; valu
       <AutoSubmit name="status" defaultValue={value.status ?? ''} label="Status" className={select}
         options={[['', 'Wszystkie statusy'], ...Object.entries(OFFER_STATUS).map(([k, v]) => [k, v.label] as [string, string])]} />
       <AutoSubmit name="sort" defaultValue={value.sort ?? ''} label="Sortowanie" className={select}
-        options={[['', 'Ostatnia zmiana'], ['margin', 'Najniższa marża'], ['name', 'Nazwa A–Z']]} />
+        options={[['', 'Od najnowszych'], ['sold', 'Najlepiej sprzedające się'], ['margin', 'Najniższa marża'], ['name', 'Nazwa A–Z']]} />
       <AutoSubmit name="limit" defaultValue={value.limit ?? ''} label="Liczba wyświetlanych ofert" className={select}
-        options={[['', value.q ? 'Pokaż wszystkie (do 1000)' : 'Pokaż 10'], ...OFFER_LIMITS.filter((n) => value.q || n !== 10).map((n) => [String(n), `Pokaż ${n}`] as [string, string])]} />
+        options={[['', value.q ? 'Pokaż 50' : 'Pokaż 10'], ...OFFER_LIMITS.filter((n) => n !== (value.q ? 50 : 10)).map((n) => [String(n), n === 1000 ? 'Pokaż do 1000 (wolniej)' : `Pokaż ${n}`] as [string, string])]} />
     </form>
   );
 }
 
-export function OffersTable({ rows, web, remove, edit }: { rows: OfferRow[]; web: string; remove?: { accountName: string }; edit?: { accountName: string } }) {
+export function OffersTable({ rows, web, soldKnown = true, remove, edit }: { rows: OfferRow[]; web: string; soldKnown?: boolean; remove?: { accountName: string }; edit?: { accountName: string } }) {
   return (
     <TopScroll>
       <table className="w-full text-sm">
         <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
           <tr>
             <th className="px-5 py-3 font-medium">Oferta Allegro</th><th className="px-3 py-3 font-medium">Kategoria</th>
+            <th className="px-3 py-3 font-medium" title="Sztuki sprzedane w ostatnich 30 dniach według Allegro">Sprzedane 30 dni</th>
             <th className="px-3 py-3 font-medium">Cena Allegro</th><th className="px-3 py-3 font-medium">Wysyłka Allegro</th>
             <th className="px-3 py-3 font-medium">Cena Amazon</th><th className="px-3 py-3 font-medium">Dostawa Amazon</th>
             <th className="px-3 py-3 font-medium">Prowizja</th><th className="px-3 py-3 font-medium">Marża</th>
@@ -79,6 +81,7 @@ export function OffersTable({ rows, web, remove, edit }: { rows: OfferRow[]; web
                   </div>
                 </td>
                 <td className="px-3 py-3">{o.category ?? '—'}</td>
+                <td className="px-3 py-3 whitespace-nowrap tabular-nums">{soldKnown ? `${o.sold30d} szt.` : '—'}</td>
                 <td className="px-3 py-3 whitespace-nowrap">{o.priceGross != null ? formatPLN(o.priceGross) : '—'}</td>
                 <td className="px-3 py-3 whitespace-nowrap">{o.handlingTime ? handlingLabel(o.handlingTime) : '—'}</td>
                 <td className="px-3 py-3 whitespace-nowrap" title={o.purchaseReadAt ? `Odczyt amazon.pl: ${new Date(o.purchaseReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}` : undefined}>
@@ -97,6 +100,8 @@ export function OffersTable({ rows, web, remove, edit }: { rows: OfferRow[]; web
                 <td className="px-5 py-3 text-right whitespace-nowrap">
                   {edit && <EditOfferButton id={o.id} offerId={o.allegroOfferId} title={o.title} accountName={edit.accountName} />}
                   {!edit && o.draftId && <Link href={`/lister?draft=${o.draftId}`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>Edytuj</Link>}
+                  {edit && <ProductCardButton id={o.id} />}
+                  {remove && <ArchiveButton id={o.id} offerId={o.allegroOfferId} title={o.title} status={o.status} accountName={remove.accountName} />}
                   {remove && <RemoveOfferButton id={o.id} offerId={o.allegroOfferId} title={o.title} status={o.status} accountName={remove.accountName} legacy={!o.draftId} />}
                 </td>
               </tr>

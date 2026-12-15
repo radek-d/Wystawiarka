@@ -1,0 +1,55 @@
+import { describe, expect, it } from 'vitest';
+import { approvalBlocker, costIsStale, nextProposalStep, type ApprovalCheck } from './priceRules';
+
+const v = { current_price: '100.00', proposed_price: '129.99', purchase_gross: '70.00' };
+const now = { current_price: 100, proposed_price: 129.99, purchase_gross: 70, below: true };
+
+describe('nextProposalStep', () => {
+  it('tworzy jedną propozycję na tę samą sytuację i szanuje odrzucenie', () => {
+    expect(nextProposalStep(null, now)).toBe('create');
+    expect(nextProposalStep({ ...v, status: 'open' }, now)).toBe('none');
+    expect(nextProposalStep({ ...v, status: 'rejected' }, now)).toBe('none');
+  });
+  it('dalsza zmiana kosztu daje nową propozycję, powrót marży rozwiązuje otwartą', () => {
+    expect(nextProposalStep({ ...v, status: 'open' }, { ...now, purchase_gross: 75 })).toBe('replace');
+    expect(nextProposalStep({ ...v, status: 'rejected' }, { ...now, purchase_gross: 75 })).toBe('create');
+    expect(nextProposalStep({ ...v, status: 'open' }, { ...now, below: false })).toBe('resolve');
+    expect(nextProposalStep({ ...v, status: 'confirmed' }, { ...now, below: false })).toBe('none');
+  });
+  it('nie rusza zmiany, która jest w drodze do Allegro', () => {
+    expect(nextProposalStep({ ...v, status: 'sending' }, { ...now, purchase_gross: 75 })).toBe('none');
+    expect(nextProposalStep({ ...v, status: 'uncertain' }, { ...now, below: false })).toBe('none');
+  });
+  it('brak ceny spełniającej próg też jest stabilną propozycją', () => {
+    expect(nextProposalStep({ ...v, proposed_price: null, status: 'open' }, { ...now, proposed_price: null })).toBe('none');
+  });
+});
+
+describe('approvalBlocker', () => {
+  const ok: ApprovalCheck = { legacy: false, legacyConsent: false, fullAccess: false, meetsThreshold: true, acceptBelow: false,
+    costStale: false, costChanged: false, priceChanged: false, samePrice: false };
+  it('pracownica może zatwierdzić cenę powyżej progu w ofercie Wystawiarki', () => {
+    expect(approvalBlocker(ok)).toBeNull();
+  });
+  it('stara oferta wymaga pełnych uprawnień i osobnej zgody', () => {
+    expect(approvalBlocker({ ...ok, legacy: true, legacyConsent: true })).not.toBeNull();
+    expect(approvalBlocker({ ...ok, legacy: true, fullAccess: true })).not.toBeNull();
+    expect(approvalBlocker({ ...ok, legacy: true, fullAccess: true, legacyConsent: true })).toBeNull();
+  });
+  it('cena poniżej progu: tylko szefostwo i tylko świadomie', () => {
+    expect(approvalBlocker({ ...ok, meetsThreshold: false, acceptBelow: true })).not.toBeNull();
+    expect(approvalBlocker({ ...ok, meetsThreshold: false, fullAccess: true })).not.toBeNull();
+    expect(approvalBlocker({ ...ok, meetsThreshold: false, fullAccess: true, acceptBelow: true })).toBeNull();
+  });
+  it('zmienione dane wymagają ponownej akceptacji, stary odczyt blokuje', () => {
+    expect(approvalBlocker({ ...ok, priceChanged: true })).toMatchObject({ reload: true });
+    expect(approvalBlocker({ ...ok, costChanged: true })).toMatchObject({ reload: true });
+    expect(approvalBlocker({ ...ok, costStale: true })).not.toBeNull();
+  });
+  it('wiek odczytu', () => {
+    const t = Date.parse('2026-12-15T12:00:00Z');
+    expect(costIsStale('2026-12-14T12:00:00Z', t)).toBe(false);
+    expect(costIsStale('2026-12-13T11:00:00Z', t)).toBe(true);
+    expect(costIsStale(null, t)).toBe(true);
+  });
+});

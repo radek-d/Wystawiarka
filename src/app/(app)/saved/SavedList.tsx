@@ -27,6 +27,11 @@ const MAX_GENERATE = 30;
 const when = (iso: string) => new Date(iso).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw', dateStyle: 'short', timeStyle: 'short' });
 /** Produkt ze szkicem na tym koncie nie dostaje drugiego, chyba że jego oferty nie ma już w Allegro. */
 const canGenerate = (r: SavedRow) => !r.draft || r.draft.status === 'DELETED_IN_ALLEGRO';
+/** Szkic zatrzymany, przerwany albo z błędem. Przerwana kolejka wznawia się sama; ponowienie zostaje dla błędów i dla osób, które nie chcą czekać. */
+function canRetry(r: SavedRow, live: AutoQueueMeta | undefined, active: boolean) {
+  const aq = live ?? r.draft?.autoQueue;
+  return !!aq && !active && (aq.state === 'error' || (aq.state !== 'ready' && !live));
+}
 
 export function SavedList({ rows, account, aiEnabled, aiProvider, chatgpt }: {
   rows: SavedRow[]; account: { id: string; name: string }; aiEnabled: boolean; aiProvider: 'claude' | 'gemini' | null; chatgpt: 'unconfigured' | 'disconnected' | 'ready';
@@ -40,9 +45,12 @@ export function SavedList({ rows, account, aiEnabled, aiProvider, chatgpt }: {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [removing, setRemoving] = useState<SavedRow[] | null>(null);
   const links = parseBatchAmazonUrls(text);
-  const free = rows.filter(canGenerate);
   const chosen = rows.filter((r) => selected.has(r.id));
   const toGenerate = chosen.filter(canGenerate);
+  // Ponawianie i odczyt cen działają na zaznaczonych, a gdy nic nie zaznaczono, na całej liście.
+  const scope = chosen.length ? chosen : rows;
+  const scopeLabel = chosen.length ? 'zaznaczone' : 'wszystkie';
+  const toRetry = scope.filter((r) => r.draft && !canGenerate(r) && canRetry(r, runner.liveStages[r.draft.id], runner.activeIds.includes(r.draft.id)));
 
   /** Nazwy i ceny czyta wtyczka, karta po karcie. Błąd jednej karty nie zatrzymuje pozostałych. */
   async function read(items: { id: string; url: string }[]) {
@@ -104,12 +112,19 @@ export function SavedList({ rows, account, aiEnabled, aiProvider, chatgpt }: {
           <div className="space-y-2 border-b p-5">
             <div className="flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" className="size-4" disabled={!free.length} checked={free.length > 0 && free.every((r) => selected.has(r.id))}
-                  onChange={(e) => setSelected(new Set(e.target.checked ? free.map((r) => r.id) : []))} />
-                Zaznacz wszystkie bez szkicu ({free.length})
+                <input type="checkbox" className="size-4" checked={chosen.length === rows.length}
+                  onChange={(e) => setSelected(new Set(e.target.checked ? rows.map((r) => r.id) : []))} />
+                Zaznacz wszystkie ({rows.length})
               </label>
               <div className="flex flex-wrap gap-2 sm:ml-auto">
                 {chosen.length > 0 && <Button variant="ghost" onClick={() => setRemoving(chosen)}>Usuń z listy ({chosen.length})</Button>}
+                <Button variant="outline" disabled={!!reading || runner.running} title={runner.running ? 'Poczekaj, aż kolejka skończy pracę' : undefined} onClick={() => void read(scope)}>
+                  <RefreshCw className="mr-1.5 size-4" />Odczytaj ceny: {scopeLabel} ({scope.length})
+                </Button>
+                <Button variant="outline" disabled={!toRetry.length || !runner.aiReady} title={toRetry.length ? undefined : 'Żaden szkic nie wymaga ponowienia'}
+                  onClick={() => { for (const r of toRetry) void runner.retryDraft(r.draft!.id, r.url); setSelected(new Set()); }}>
+                  <RotateCcw className="mr-1.5 size-4" />Ponów {scopeLabel} ({toRetry.length})
+                </Button>
                 <Button disabled={!!busy || !toGenerate.length || toGenerate.length > MAX_GENERATE} onClick={generate}>
                   {busy === 'generate' ? <Loader2 className="mr-1.5 size-4 animate-spin" /> : <Sparkles className="mr-1.5 size-4" />}Generuj oferty ({toGenerate.length}) — {account.name}
                 </Button>
@@ -118,7 +133,11 @@ export function SavedList({ rows, account, aiEnabled, aiProvider, chatgpt }: {
             <p className="text-xs text-muted-foreground">
               Powstaną szkice ze zdjęciami, kategorią, opisem, parametrami i ceną. Warianty z podobną dostawą dostaną własne szkice. Przed wystawieniem sprawdzisz je w <Link href="/drafts" className="underline">Szkicach</Link>.
             </p>
-            {toGenerate.length > MAX_GENERATE && <p className="text-xs text-warn">Naraz możesz wygenerować najwyżej {MAX_GENERATE} ofert. Odznacz {toGenerate.length - MAX_GENERATE}.</p>}
+            <p className="text-xs text-muted-foreground">
+              „Generuj oferty” tworzy szkice dla zaznaczonych produktów, które go jeszcze nie mają. „Ponów” dokańcza szkice zatrzymane i z błędem, a gotowych nie rusza.
+            </p>
+            {reading && <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin" />{reading}</p>}
+            {toGenerate.length > MAX_GENERATE && <p className="text-xs text-warn">Naraz możesz wygenerować najwyżej {MAX_GENERATE} nowych ofert. Odznacz {toGenerate.length - MAX_GENERATE}.</p>}
             {!runner.aiReady && <p className="text-xs text-bad">Nie ma teraz czym pisać opisów. Uruchom pomocnika ChatGPT (zakładka Generowanie ofert) albo poproś administratora o włączenie AI.</p>}
             <QueueProgress runner={runner} />
           </div>
@@ -151,8 +170,6 @@ function Row({ row: r, live, active, selected, reading, onToggle, onRead, onRetr
   row: SavedRow; live?: AutoQueueMeta; active: boolean; selected: boolean; reading: boolean; onToggle: () => void; onRead: () => void; onRetry: () => void; onRemove: () => void;
 }) {
   const aq = live ?? r.draft?.autoQueue;
-  // Przerwana kolejka wznawia się sama; przycisk zostaje dla błędów i dla osób, które nie chcą czekać.
-  const canRetry = !!aq && !active && (aq.state === 'error' || (aq.state !== 'ready' && !live));
   return (
     <li className="flex flex-wrap items-start gap-3 p-5">
       <input type="checkbox" className="mt-1 size-4" aria-label={`Zaznacz ${r.name}`} checked={selected} onChange={onToggle} />
@@ -176,7 +193,7 @@ function Row({ row: r, live, active, selected, reading, onToggle, onRead, onRetr
           }} />
       </div>
       <div className="flex flex-wrap gap-1.5">
-        {canRetry && <Button size="sm" variant="outline" onClick={onRetry}><RotateCcw className="mr-1 size-3.5" /> Ponów</Button>}
+        {canRetry(r, live, active) && <Button size="sm" variant="outline" onClick={onRetry}><RotateCcw className="mr-1 size-3.5" /> Ponów</Button>}
         {r.draft && <Link href={`/lister?draft=${r.draft.id}`} className={buttonVariants({ size: 'sm', variant: 'outline' })}>Otwórz szkic</Link>}
         <Button size="sm" variant="ghost" disabled={reading} title="Odczytaj nazwę i cenę z Amazona" aria-label={`Odczytaj nazwę i cenę: ${r.name}`} onClick={onRead}><RefreshCw className="size-4" /></Button>
         <Button size="sm" variant="ghost" title="Usuń z listy" aria-label={`Usuń z listy: ${r.name}`} onClick={onRemove}><Trash2 className="size-4" /></Button>

@@ -9,7 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Missing } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
 import { helperGenerate, useHelperStatus } from '@/components/chatgptHelper';
-import { parseWritingBlocks, validateOfferContent, type OfferContent, type ProductFacts } from '@/lib/offerContent';
+import { hasForbiddenTitleWord, parseWritingBlocks, validateOfferContent, withoutForbiddenWords, type OfferContent, type ProductFacts } from '@/lib/offerContent';
 
 const EMPTY: OfferContent = {
   title: '', benefits: Array.from({ length: 4 }, () => ({ heading: '', body: '' })), specification: [], faq: [],
@@ -144,6 +144,7 @@ export function SectionEditor({ aiEnabled, aiProvider, chatgpt, facts, draftId, 
             <Input id="c-title" value={c.title} disabled={!editable} onChange={(e) => set({ title: e.target.value.toLocaleUpperCase('pl') })} />
             {!c.title && <Missing>tytuł</Missing>}
             {issuesFor('title').map((i, n) => <p key={n} className="mt-1 text-xs text-bad">{i.message}</p>)}
+            {editable && hasForbiddenTitleWord(c.title) && <Button size="xs" variant="outline" className="mt-1" onClick={() => set({ title: withoutForbiddenWords(c.title) })}>Popraw tytuł</Button>}
           </div>
           {c.benefits.map((b, n) => (
             <fieldset key={n} className="space-y-1 rounded-lg border p-2">

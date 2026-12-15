@@ -9,7 +9,7 @@ import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import { titlePhrases } from './autoQueueHelpers';
 import { ConfigError, HttpError, supabaseServer } from './supabase';
-import { escapeXmlTag, factsToText, type OfferContent, type ProductFacts } from './offerContent';
+import { escapeXmlTag, factsToText, hasForbiddenTitleWord, withoutForbiddenWords, type OfferContent, type ProductFacts } from './offerContent';
 
 export type AiKind = 'generate_offer' | 'suggest_categories' | 'suggest_parameters' | 'summarize_research';
 
@@ -145,7 +145,7 @@ Jeśli wiadomość zawiera nasze_tytuly, są to tytuły innych naszych ofert o p
 export const STRUCTURED_FORMAT = `
 FORMAT ODPOWIEDZI W TEJ APLIKACJI
 Zamiast bloków writing zwróć pola strukturalne zgodne ze schematem:
-- title: tytuł (bez gwiazdek);
+- title: tytuł (bez gwiazdek). Nigdy nie używaj w nim słowa ZESTAW w żadnej odmianie ani słów HIT, BESTSELLER, PROMOCJA, NOWOŚĆ, SUPER, MEGA, IDEALNY, także gdy są w nazwie z karty produktu. Zacznij od samego produktu i podaj liczbę sztuk: zamiast „ZESTAW FIGUREK 12 SZTUK” napisz „FIGURKI 12 SZTUK”;
 - benefits: dokładnie 4 sekcje w kolejności z zasad; heading z jednym emoji i WIELKIMI LITERAMI, bez gwiazdek; body min. 3 zdania;
 - specification: pary nazwa/wartość wyłącznie potwierdzone źródłem (bez gwiazdek); nigdy nie podawaj nazwy marki (marka oferty to zawsze „bez marki”, a stan produktu to zawsze „Nowy”);
 - packageContents: elementy zawartości opakowania, tylko gdy źródło je podaje, inaczej pusta lista;
@@ -158,13 +158,13 @@ export type GenerateResult =
   | { status: 'ok'; content: OfferContent; cached: boolean }
   | { status: 'insufficient_data'; missing: string; cached: boolean };
 
-/** Tytuły własnych podobnych ofert z ostatnich 3 miesięcy jako wzór stylu. Brak lub błąd nie blokuje generowania. */
+/** Tytuły własnych podobnych ofert z ostatnich 3 miesięcy jako wzór stylu, bez tych z zakazanymi słowami (AI by je powtarzało). Brak lub błąd nie blokuje generowania. */
 async function similarTitles(title: string | undefined): Promise<string> {
   if (!title?.trim()) return '';
   const sb = await supabaseServer();
   const { data, error } = await sb.rpc('similar_offer_categories', { p_phrases: titlePhrases(title).slice(0, 2) });
   if (error) { console.error('similar_offer_categories', error.message); return ''; }
-  const titles = ((data ?? []) as { examples: string[] }[]).flatMap((r) => r.examples).slice(0, 6);
+  const titles = ((data ?? []) as { examples: string[] }[]).flatMap((r) => r.examples).filter((t) => !hasForbiddenTitleWord(t)).slice(0, 6);
   return titles.length ? `\n<nasze_tytuly>\n${titles.map((t) => escapeXmlTag(t, 'nasze_tytuly')).join('\n')}\n</nasze_tytuly>` : '';
 }
 
@@ -189,7 +189,7 @@ export function toGenerateResult(output: z.infer<typeof GeneratedOffer>, cached:
     return { status: 'insufficient_data', missing: output.missing || 'Dodaj opis lub parametry produktu.', cached };
   }
   const { title, benefits, specification, packageContents, faq } = output;
-  return { status: 'ok', cached, content: { title, benefits, specification, packageContents: packageContents.length ? packageContents : undefined, faq } };
+  return { status: 'ok', cached, content: { title: withoutForbiddenWords(title), benefits, specification, packageContents: packageContents.length ? packageContents : undefined, faq } };
 }
 
 /** Prompt do ręcznego wklejenia w Claude Chat (tryb bez klucza API). */

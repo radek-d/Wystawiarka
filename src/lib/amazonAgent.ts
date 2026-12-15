@@ -2,6 +2,7 @@
 // Strony otwiera wtyczka w oknie prywatnym. Tu nie ma dostępu do przeglądarki, więc całość da się przetestować.
 import { z } from 'zod';
 import { daysBetween, latestDeliveryDate, warsawDate } from './amazonDelivery';
+import { blockedReason } from './blockedProducts';
 import { ExtensionAmazonPayloadSchema, normalizeAmazonUrl, normalizeExtensionProduct } from './amazonSource';
 
 export type AgentCriteria = { minRating: number; minReviews: number; maxDays: number };
@@ -57,10 +58,12 @@ export type FoundProduct = {
   priceGross: number; rating: number; reviews: number; bought: number | null; deliveryDate: string;
 };
 
-/** Sprawdza kartę produktu: cena w zł, zdjęcia, ocena, liczba opinii i dostawa najpóźniej za maxDays dni. */
+/** Sprawdza kartę produktu: czy w ogóle takie wystawiamy, cena w zł, zdjęcia, ocena, liczba opinii i dostawa najpóźniej za maxDays dni. */
 export function judgeProduct(asin: string, page: { product: Payload; ratingText: string | null; reviewsText: string | null; boughtText: string | null }, c: AgentCriteria, readAt: string): FoundProduct | string {
   const link = normalizeAmazonUrl(`https://www.amazon.pl/dp/${asin}`)!;
   const p = normalizeExtensionProduct(page.product, link, readAt);
+  const blocked = blockedReason(p);
+  if (blocked) return blocked;
   if (p.price === null || p.currency !== 'PLN') return 'brak ceny lub niedostępny';
   if (!p.images.length) return 'brak zdjęć';
   const [rating, reviews] = [parseRating(page.ratingText), parseCount(page.reviewsText)];
@@ -157,7 +160,7 @@ export async function searchCategory(o: AgentSearch): Promise<void> {
     const queue = fresh
       .map((r) => ({ ...r, rating: parseRating(r.ratingText), reviews: parseCount(r.reviewsText), bought: parseCount(r.boughtText) }))
       .filter((r) => {
-        const why = have.has(r.asin) ? 'już masz' : ratingProblem(r.rating, r.reviews, o.criteria, false);
+        const why = have.has(r.asin) ? 'już masz' : blockedReason(r) ?? ratingProblem(r.rating, r.reviews, o.criteria, false);
         if (why) { o.seen.add(r.asin); o.onReject(why); }
         return !why;
       })

@@ -64,6 +64,8 @@ describe('judgeProduct', () => {
     ['brak terminu dostawy', {}, { deliveryText: null }],
     ['brak ceny lub niedostępny', {}, { priceText: null }],
     ['brak zdjęć', {}, { photos: [] }],
+    ['LEGO', {}, { title: 'Klocki City 60312', brand: 'LEGO' }],
+    ['kosmetyki', {}, { title: 'Krem do twarzy 50 ml' }],
   ])('odrzuca: %s', (reason, over, product) => expect(judge(over, product)).toBe(reason));
 });
 
@@ -103,6 +105,10 @@ describe('searchCategory', () => {
       expect(r.error).toBeInstanceOf(AgentStop);
       expect(r).toMatchObject({ found: [], opened: ['s1', A(1)] });
     }
+  });
+  it('nie otwiera kart LEGO, kosmetyków i jedzenia', async () => {
+    const r = await run({ s1: results(hit(1, { title: 'LEGO City 60312' }), hit(2, { title: 'Szampon do włosów' }), hit(3, { title: 'Kawa ziarnista 1 kg' }), hit(4)), [A(4)]: card() });
+    expect(r).toMatchObject({ error: null, found: [A(4)], opened: ['s1', A(4), 's2'], rejected: ['LEGO', 'kosmetyki', 'jedzenie'] });
   });
   it('zatrzymuje się po trzech nieudanych kartach z rzędu', async () => {
     const r = await run({ s1: results(hit(1), hit(2), hit(3), hit(4)) });

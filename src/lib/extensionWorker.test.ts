@@ -1,0 +1,72 @@
+// Usługa w tle wtyczki: odczyty Amazon idą w jednym zminimalizowanym oknie, nigdy między kartami użytkownika.
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+const code = (f: string) => readFileSync(path.resolve(process.cwd(), 'extension', f), 'utf8');
+const URL_OK = 'https://www.amazon.pl/dp/B0TEST0001';
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+
+function loadWorker() {
+  const store: Record<string, unknown> = {};
+  const tabs = new Map<number, { id: number; windowId: number; url: string }>();
+  const windows = new Map<number, { id: number; incognito: boolean }>();
+  const opened: { url: string; windowId?: number }[] = [];
+  const created: Record<string, unknown>[] = [];
+  const handlers: ((m: unknown, s: unknown, r: (x: unknown) => void) => unknown)[] = [];
+  let next = 100;
+  const addTab = (url: string, windowId: number) => { const t = { id: next++, windowId, url }; tabs.set(t.id, t); return t; };
+  const event = { addListener: () => {} };
+  const chrome = {
+    runtime: { id: 'ext', onMessage: { addListener: (h: (typeof handlers)[number]) => handlers.push(h) } },
+    action: { onClicked: event }, downloads: { onChanged: event }, extension: { isAllowedIncognitoAccess: async () => true },
+    storage: { local: {}, session: {
+      get: async (k: string) => ({ [k]: store[k] }), set: async (o: object) => { Object.assign(store, o); }, remove: async (k: string) => { delete store[k]; },
+    } },
+    windows: {
+      get: async (id: number) => { const w = windows.get(id); if (!w) throw new Error('brak okna'); return w; },
+      create: async (o: { url: string; incognito: boolean }) => { created.push(o); const w = { id: next++, incognito: o.incognito }; windows.set(w.id, w); addTab(o.url, w.id); return w; },
+    },
+    tabs: {
+      create: async (o: { url: string; windowId?: number }) => { opened.push(o); return addTab(o.url, o.windowId ?? 1); },
+      query: async (q: { windowId: number }) => [...tabs.values()].filter((t) => t.windowId === q.windowId),
+      remove: async (id: number) => { const t = tabs.get(id); tabs.delete(id); if (t && ![...tabs.values()].some((x) => x.windowId === t.windowId)) windows.delete(t.windowId); },
+      sendMessage: async () => ({ title: 'Lampka', bullets: ['x'] }),
+    },
+  };
+  const ctx = vm.createContext({ chrome, URL, setTimeout, clearTimeout, importScripts: (f: string) => vm.runInContext(code(f), ctx) });
+  vm.runInContext(code('worker.js'), ctx);
+  const read = async (url: string) => {
+    let answer: unknown;
+    for (const h of handlers) h({ type: 'wystawiarka-import-product', url }, { id: 'ext', frameId: 0, url: 'https://wystawiarka.vercel.app/offers' }, (r) => { answer = r; });
+    await vi.advanceTimersByTimeAsync(2000);
+    return answer;
+  };
+  return { read, opened, created, tabs, windows };
+}
+
+it('seria odczytów korzysta z jednego zminimalizowanego okna, które zamyka się po bezczynności', async () => {
+  const w = loadWorker();
+  expect(await w.read(URL_OK)).toMatchObject({ title: 'Lampka' });
+  expect(await w.read(URL_OK)).toMatchObject({ title: 'Lampka' });
+  expect(w.created).toEqual([{ url: 'about:blank', incognito: false, focused: false, state: 'minimized' }]);
+  const [win] = w.windows.keys();
+  expect(w.opened.map((o) => o.windowId)).toEqual([win, win]);
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(w.windows.size).toBe(0);
+  await w.read(URL_OK);
+  expect(w.created).toHaveLength(2);
+});
+
+it('nie zamyka okna, w którym użytkownik ma swoją kartę', async () => {
+  const w = loadWorker();
+  await w.read(URL_OK);
+  const [win] = w.windows.keys();
+  w.tabs.set(1, { id: 1, windowId: win, url: 'https://example.com' });
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(w.windows.has(win)).toBe(true);
+  expect([...w.tabs.keys()]).toEqual([1]);
+});

@@ -15,6 +15,27 @@ export type Issue = { field: string; message: string };
 
 // Granice słowa przez \p{L}/\p{N}, bo \b zna tylko ASCII i nie wykrywał NOWOŚĆ (Ś, Ć). SUPERMOCNA nie jest zakazane.
 const FORBIDDEN_TITLE_WORDS = /(?<![\p{L}\p{N}])(ZESTAW\p{L}*|HIT|BESTSELLER|PROMOCJA|NOWOŚĆ|SUPER|MEGA|IDEALN\p{L}*)(?![\p{L}\p{N}])/u;
+/** „KOMPLET” odmienia się jak „ZESTAW”, więc reszta tytułu („FIGUREK KOLEKCJONERSKICH”) zostaje poprawna. */
+const SET_FORMS: Record<string, string> = {
+  ZESTAW: 'KOMPLET', ZESTAWU: 'KOMPLETU', ZESTAWOWI: 'KOMPLETOWI', ZESTAWEM: 'KOMPLETEM', ZESTAWIE: 'KOMPLECIE',
+  ZESTAWY: 'KOMPLETY', ZESTAWÓW: 'KOMPLETÓW', ZESTAWOM: 'KOMPLETOM', ZESTAWAMI: 'KOMPLETAMI', ZESTAWACH: 'KOMPLETACH',
+};
+export const hasForbiddenTitleWord = (title: string) => FORBIDDEN_TITLE_WORDS.test(title.toLocaleUpperCase('pl'));
+
+/** Tytuł bez zakazanych słów: ZESTAW zamienia na KOMPLET, pozostałe usuwa. Tytuł bez takich słów wraca bez zmian. */
+export function withoutForbiddenWords(title: string): string {
+  if (!hasForbiddenTitleWord(title)) return title;
+  let hasSet = /KOMPLE[TC]/iu.test(title);
+  let out = title.replace(new RegExp(FORBIDDEN_TITLE_WORDS.source, 'giu'), (w) => {
+    const form = SET_FORMS[w.toLocaleUpperCase('pl')];
+    if (!form || hasSet) return '';
+    hasSet = true;
+    return form;
+  }).replace(/\s+/g, ' ').trim();
+  // KOMPLET jest o literę dłuższy: przy pełnym limicie odpada ostatnie słowo, razem z wiszącym przyimkiem lub liczbą.
+  if ([...title.trim()].length <= 75) while ([...out].length > 75) out = out.replace(/\s+\S+$/u, '').replace(/(?:\s+(?:DLA|DO|NA|OD|POD|PRZY|BEZ|I|W|Z|ZE|\d+))+$/iu, '');
+  return out;
+}
 const EMOJI = /\p{Extended_Pictographic}/gu;
 const sentences = (t: string) => t.split(/[.!?…]+(?:\s|$)/u).map((s) => s.trim()).filter((s) => s.length > 1);
 
@@ -25,7 +46,7 @@ export function validateOfferContent(c: OfferContent, opts: { brand?: string | n
   if (!title) issues.push({ field: 'title', message: 'Tytuł jest pusty' });
   if ([...title].length > 75) issues.push({ field: 'title', message: `Tytuł ma ${[...title].length} znaków (maks. 75)` });
   if (title !== title.toLocaleUpperCase('pl')) issues.push({ field: 'title', message: 'Tytuł musi być wielkimi literami' });
-  if (FORBIDDEN_TITLE_WORDS.test(title.toLocaleUpperCase('pl'))) issues.push({ field: 'title', message: 'Tytuł zawiera zakazane słowo (np. ZESTAW, HIT, SUPER)' });
+  if (hasForbiddenTitleWord(title)) issues.push({ field: 'title', message: 'Tytuł zawiera zakazane słowo (np. ZESTAW, HIT, SUPER)' });
   if (/\b(19|20)\d{2}\b/.test(title)) issues.push({ field: 'title', message: 'Tytuł nie może zawierać roku' });
   const words = title.toLocaleUpperCase('pl').split(/\s+/).filter((w) => w.length > 2);
   if (new Set(words).size !== words.length) issues.push({ field: 'title', message: 'Tytuł powtarza słowa' });
@@ -81,7 +102,7 @@ export function parseWritingBlocks(text: string): ParseResult {
   if (new Set(blocks.map((b) => b[1])).size !== 5) return { ok: false, error: 'Bloki muszą mieć różne identyfikatory' };
   const [b1, b2, b3, b4, b5] = blocks.map((b) => b[2].trim());
 
-  const title = stripBold(b1.split(/\r?\n/)[0]);
+  const title = withoutForbiddenWords(stripBold(b1.split(/\r?\n/)[0]));
   const benefits = [...parseSections(b2), ...parseSections(b3)];
 
   const specLines = b4.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);

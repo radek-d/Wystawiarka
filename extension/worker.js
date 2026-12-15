@@ -3,7 +3,11 @@ importScripts('amazon-links.js')
 const ALLOWED_PANEL_URL = /^(?:http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/|https:\/\/[a-z0-9-]+\.vercel\.app\/)/i
 const TAB_COOLDOWN_MS = 1200
 
+/** Po tylu ms bez kolejnego odczytu zamykamy okno. Krócej niż 30 s, po których przeglądarka usypia ten skrypt. */
+const READER_IDLE_MS = 20000
+
 let importQueue = Promise.resolve()
+let readerTimer
 
 function enqueueImport(task) {
   const run = importQueue.then(task, task)
@@ -23,10 +27,33 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   return true
 })
 
+// ---------- Okna w tle ----------
+// Strony Amazon otwieramy w osobnym, zminimalizowanym oknie, żeby nie pojawiały się między kartami użytkownika.
+
+/** Numer okna do odczytów. Jedno okno służy całej serii; przeglądarka usypia ten skrypt, więc pamiętamy je w pamięci sesji. */
+async function backgroundWindow(key, incognito) {
+  const saved = (await chrome.storage.session.get(key))[key]
+  const open = saved ? await chrome.windows.get(saved.windowId).catch(() => null) : null
+  if (open?.incognito === incognito) return open.id
+  const created = await chrome.windows.create({ url: 'about:blank', incognito, focused: false, state: 'minimized' })
+  const [blank] = await chrome.tabs.query({ windowId: created.id })
+  await chrome.storage.session.set({ [key]: { windowId: created.id, tabId: blank?.id } })
+  return created.id
+}
+
+/** Zamyka tylko własną pustą kartę. Okno znika razem z nią, chyba że użytkownik otworzył w nim coś swojego. */
+async function closeBackgroundWindow(key) {
+  const saved = (await chrome.storage.session.get(key))[key]
+  if (saved?.tabId) await chrome.tabs.remove(saved.tabId).catch(() => {})
+  await chrome.storage.session.remove(key)
+  return { ok: true }
+}
+
 async function importProduct(raw) {
   const url = amazonLinks.strictPage(raw)
   if (!url) throw Error('Wklej prawidłowy link HTTPS do produktu Amazon (/dp/ASIN).')
-  const tab = await chrome.tabs.create({ url, active: false })
+  clearTimeout(readerTimer)
+  const tab = await chrome.tabs.create({ url, windowId: await backgroundWindow('readerWindow', false), active: false })
   try {
     for (let attempt = 0; attempt < 35; attempt++) {
       if (attempt) await new Promise(resolve => setTimeout(resolve, 650))
@@ -38,6 +65,9 @@ async function importProduct(raw) {
     throw Error('Amazon nie udostępnił danych tej oferty w przeglądarce. Otwórz link ręcznie i sprawdź, czy karta produktu jest dostępna.')
   } finally {
     await chrome.tabs.remove(tab.id).catch(() => {})
+    clearTimeout(readerTimer)
+    // Przez kolejkę, żeby nie zamknąć okna w trakcie następnego odczytu.
+    readerTimer = setTimeout(() => enqueueImport(() => closeBackgroundWindow('readerWindow')), READER_IDLE_MS)
   }
 }
 
@@ -48,7 +78,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if ((message.type !== 'wystawiarka-agent-read' && message.type !== 'wystawiarka-agent-end') ||
       sender.id !== chrome.runtime.id || sender.frameId !== 0 ||
       !ALLOWED_PANEL_URL.test(sender.url || '')) return
-  enqueueImport(() => message.type === 'wystawiarka-agent-end' ? closeAgentWindow() : readForAgent(message.url))
+  enqueueImport(() => message.type === 'wystawiarka-agent-end' ? closeBackgroundWindow('agentWindow') : readForAgent(message.url))
     .then(reply, error => reply({ error: error.message }))
   return true
 })
@@ -62,28 +92,11 @@ function agentUrl(raw) {
   } catch { return null }
 }
 
-async function agentWindow() {
-  // Przeglądarka usypia ten skrypt, dlatego numer okna trzymamy w pamięci sesji, a nie w zmiennej.
-  const { agentWindowId } = await chrome.storage.session.get('agentWindowId')
-  const open = agentWindowId ? await chrome.windows.get(agentWindowId).catch(() => null) : null
-  if (open?.incognito) return open.id
-  const created = await chrome.windows.create({ url: 'about:blank', incognito: true, focused: false })
-  await chrome.storage.session.set({ agentWindowId: created.id })
-  return created.id
-}
-
-async function closeAgentWindow() {
-  const { agentWindowId } = await chrome.storage.session.get('agentWindowId')
-  if (agentWindowId) await chrome.windows.remove(agentWindowId).catch(() => {})
-  await chrome.storage.session.remove('agentWindowId')
-  return { ok: true }
-}
-
 async function readForAgent(raw) {
   const url = agentUrl(raw)
   if (!url) throw Error('Agent otwiera tylko wyniki wyszukiwania i karty produktów z amazon.pl.')
   if (!(await chrome.extension.isAllowedIncognitoAccess())) return { incognitoOff: true }
-  const tab = await chrome.tabs.create({ url, windowId: await agentWindow(), active: false })
+  const tab = await chrome.tabs.create({ url, windowId: await backgroundWindow('agentWindow', true), active: false })
   let last = null
   try {
     for (let attempt = 0; attempt < 35; attempt++) {

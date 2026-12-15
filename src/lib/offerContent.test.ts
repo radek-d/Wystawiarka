@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildAllegroDescription, escapeXmlTag, parseWritingBlocks, validateOfferContent, type OfferContent } from './offerContent';
+import { buildAllegroDescription, escapeXmlTag, parseWritingBlocks, validateOfferContent, withoutForbiddenWords, type OfferContent } from './offerContent';
 
 const SAMPLE = `:::writing{id="11111"}
 WYKRYWACZ METALU DLA DZIECI Z SONDĄ WODOODPORNĄ I DŹWIĘKOWĄ SYGNALIZACJĄ
@@ -111,6 +111,22 @@ describe('walidacja treści', () => {
     const c3 = base();
     c3.faq[1].answer = 'Napisz do nas: kontakt@firma.pl.';
     expect(validateOfferContent(c3).some((i) => i.message.includes('e-mail'))).toBe(true);
+  });
+});
+
+describe('withoutForbiddenWords', () => {
+  it.each([
+    ['ZESTAW FIGUREK KOLEKCJONERSKICH Z AKCESORIAMI DLA DZIECI WIELKOLOROWY', 'KOMPLET FIGUREK KOLEKCJONERSKICH Z AKCESORIAMI DLA DZIECI WIELKOLOROWY'],
+    ['LAMPKA LED Z PILOTEM W ZESTAWIE', 'LAMPKA LED Z PILOTEM W KOMPLECIE'],
+    ['SUPER LATARKA LED MEGA JASNA', 'LATARKA LED JASNA'],
+    ['KOMPLET NOŻY ZESTAW 6 SZTUK', 'KOMPLET NOŻY 6 SZTUK'],
+    ['LATARKA SUPERMOCNA', 'LATARKA SUPERMOCNA'],
+  ])('%s', (from, to) => expect(withoutForbiddenWords(from)).toBe(to));
+
+  it('mieści się w 75 znakach i nie kończy się przyimkiem ani samą liczbą', () => {
+    const full = `ZESTAW ${'A'.repeat(57)} DLA DZIECI`;
+    expect([...full]).toHaveLength(75);
+    expect(withoutForbiddenWords(full)).toBe(`KOMPLET ${'A'.repeat(57)}`);
   });
 });
 

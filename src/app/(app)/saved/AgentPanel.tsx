@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { DEFAULT_CRITERIA, MAX_PER_PHRASE, MAX_PHRASES, MAX_VARIANTS, searchCategory, type FoundProduct } from '@/lib/amazonAgent';
+import { blockedReason } from '@/lib/blockedProducts';
 import { agentRequest, isAgentReady, isExtensionReady } from '@/lib/extensionBridge';
 import type { AutoQueueRunner } from '../drafts/AutoQueuePanel';
 import { addProducts, knownAsins, saveRead } from './actions';
@@ -42,6 +43,11 @@ export function AgentPanel({ account, runner }: { account: { id: string; name: s
   async function start(e: React.FormEvent) {
     e.preventDefault();
     setProblem(null);
+    const blocked = phrases.filter((p) => blockedReason({ title: p }));
+    if (blocked.length) {
+      setProblem(`Nie wystawiamy LEGO, kosmetyków ani jedzenia. Usuń z listy: ${blocked.join(', ')}.`);
+      return;
+    }
     if (!isAgentReady()) {
       setProblem(isExtensionReady() ? 'Ta wersja wtyczki nie ma jeszcze agenta. Pobierz nową (Generowanie ofert → Instalacja).' : 'Nie widzę wtyczki w tej przeglądarce. Zainstaluj ją (Generowanie ofert → Instalacja) i odśwież stronę.');
       return;
@@ -104,7 +110,7 @@ export function AgentPanel({ account, runner }: { account: { id: string; name: s
       <div>
         <h2 id="agent-h" className="flex items-center gap-2 text-base font-semibold"><Bot className="size-4" />Agent: znajdź produkty</h2>
         <p className="mt-1 text-xs text-muted-foreground">
-          Szuka na amazon.pl od najlepiej sprzedających się, w osobnym oknie prywatnym bez konta Amazon. Pasujące produkty i ich warianty (kolor, rozmiar…) trafią na tę listę i powstaną z nich szkice na koncie {account.name}. Zdjęcia, cenę i EAN sprawdzisz w <Link href="/drafts" className="underline">Szkicach</Link>, nic nie wystawia się samo.
+          Szuka na amazon.pl od najlepiej sprzedających się, w osobnym, zminimalizowanym oknie prywatnym bez konta Amazon. Pasujące produkty i ich warianty (kolor, rozmiar…) trafią na tę listę i powstaną z nich szkice na koncie {account.name}. Zdjęcia, cenę i EAN sprawdzisz w <Link href="/drafts" className="underline">Szkicach</Link>, nic nie wystawia się samo. Agent pomija LEGO, kosmetyki i jedzenie.
         </p>
       </div>
       <div className="space-y-1.5">
@@ -126,7 +132,7 @@ export function AgentPanel({ account, runner }: { account: { id: string; name: s
         {running && <span role="status" className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><Loader2 className="size-3.5 shrink-0 animate-spin" />{step}</span>}
         {phrases.length > MAX_PHRASES && <span className="text-xs text-warn">Za dużo kategorii: {phrases.length}. Zostaw najwyżej {MAX_PHRASES}.</span>}
       </div>
-      {running && <p className="text-xs text-muted-foreground">Zostań na tej stronie i nie zamykaj okna prywatnego. Między kartami agent robi kilka sekund przerwy.</p>}
+      {running && <p className="text-xs text-muted-foreground">Zostań na tej stronie i nie zamykaj zminimalizowanego okna prywatnego. Między kartami agent robi kilka sekund przerwy.</p>}
       {!runner.aiReady && <p className="text-xs text-warn">Nie ma teraz AI do opisów, więc agent tylko dopisze produkty do listy. Szkice zrobisz później przyciskiem „Generuj oferty”.</p>}
       {problem && <p role="alert" className="text-sm text-bad">{problem}</p>}
       {summary.length > 0 && (

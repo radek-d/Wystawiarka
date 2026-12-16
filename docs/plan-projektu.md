@@ -232,6 +232,7 @@ Raport z każdego etapu zawiera: wyniki testów, uwagi z przeglądów bezpiecze�
 | D22 | Alerty pojawiają się same (16.12.2026): zmiana w bazie odświeża licznik i otwartą listę po ok. 2 s; alerty wynikające tylko ze zmiany oferty lub szkicu najpóźniej po 2 minutach. Dane alertów czyta jedna funkcja `alerts_data`. | `useUnreadAlerts`, `alertsServer`, migracja `20261216120000_alerts_live`. |
 | D23 | Wtyczka pokazuje link Amazon przy ofertach w zamówieniach Allegro (16.12.2026), gdy oferta ma go w Wystawiarce. Wysyła tylko numery ofert i korzysta z logowania do Wystawiarki w tej samej przeglądarce. | `extension/allegro-orders.js`, `/api/extension/amazon-links`, wtyczka 2.14.0; przycisk „Do koszyka” od 2.15.1 otwiera kartę produktu i klika na niej „Dodaj do koszyka” (1 szt., bez zakupu; adres `/gp/aws/cart/add.html` nie zadziałał). |
 | D24 | Filtr „Wymaga akcji” w Alertach (16.12.2026): sprawy do decyzji lub naprawy (ceny, marża, czas wysyłki, wznowienie, niedostępność i powrót produktu, błąd publikacji i synchronizacji), bez historii i odrzuconych propozycji. | `needsAction` w `src/lib/alerts.ts`. |
+| D25 | Alert „Zmiana ceny Amazon” znika, gdy cena w Allegro daje już dobrą marżę i nie ma niższej ceny do zaproponowania (16.12.2026). | `costChangeSettled` w `src/lib/priceRules.ts`. |
 
 Otwarte: stawka opłaty Smart (D3).
 

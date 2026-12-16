@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approvalBlocker, asksAboutManualPrice, costIsStale, editBlocker, nextProposalStep, type ApprovalCheck, handlingBlocker, isUnavailable, priceAfterReturn, resumeBlocker } from './priceRules';
+import { approvalBlocker, asksAboutManualPrice, costChangeSettled, costIsStale, editBlocker, nextProposalStep, type ApprovalCheck, handlingBlocker, isUnavailable, priceAfterReturn, resumeBlocker } from './priceRules';
 
 const v = { current_price: '100.00', proposed_price: '129.99', purchase_gross: '70.00' };
 const now = { current_price: 100, proposed_price: 129.99, purchase_gross: 70, below: true };
@@ -104,6 +104,13 @@ it('priceAfterReturn przywraca cenę sprzed blokady, ale nie poniżej najniższe
   expect(priceAfterReturn(null, 189.99)).toBe(189.99);
   expect(priceAfterReturn(9999.99, 189.99)).toBe(189.99);
   expect(priceAfterReturn(169.99, null)).toBe(169.99);
+});
+
+it('costChangeSettled zamyka alert o koszcie, gdy cena w Allegro jest już dobra', () => {
+  expect(costChangeSettled(false, 583.99, undefined)).toBe(true); // podpowiedź równa obecnej cenie
+  expect(costChangeSettled(false, 498.98, 498.99)).toBe(true);
+  expect(costChangeSettled(false, 583.99, 549.99)).toBe(false); // można obniżyć
+  expect(costChangeSettled(true, 583.99, 623.99)).toBe(false);
 });
 
 it('resumeBlocker wznawia ofertę tylko z aktualnymi, zatwierdzonymi danymi', () => {

@@ -31,6 +31,9 @@ export function asksAboutManualPrice(m: ManualPrice, cost: number | string | nul
   return below || m.price_manual_from != null || cost != null;
 }
 
+/** Po zmianie kosztu nie ma już czego zmieniać: marża jest dobra, a podpowiedź nie daje niższej ceny (decyzja Tomka 16.12.2026: taki alert znika). */
+export const costChangeSettled = (below: boolean, price: number, suggested: number | undefined) => !below && (suggested == null || suggested >= price);
+
 /** Cena oferty, gdy produkt jest niedostępny na amazon.pl (decyzja Tomka 16.12.2026): oferta zostaje, ale nikt jej nie kupi po starej cenie. */
 export const UNAVAILABLE_PRICE = 4999.99;
 /** Wpis w offer_amazon.error przy potwierdzonej niedostępności; każdy inny błąd to tylko nieudany odczyt. */

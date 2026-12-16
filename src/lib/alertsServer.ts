@@ -5,7 +5,7 @@ import { deliveryDayLabel, handlingLabel, legacyHandling } from '@/lib/amazonDel
 import { formatPct, formatPLN, meetsThreshold, requiredMargin } from '@/lib/pricingCalculator';
 import { pricingSettings } from '@/lib/pricingServer';
 import { withReads, type Alert, type RawAlert } from '@/lib/alerts';
-import { asksAboutManualPrice, priceAfterReturn, UNAVAILABLE, UNAVAILABLE_PRICE } from '@/lib/priceRules';
+import { asksAboutManualPrice, costChangeSettled, priceAfterReturn, UNAVAILABLE, UNAVAILABLE_PRICE } from '@/lib/priceRules';
 import { syncIsLate } from '@/lib/diagnostics';
 
 /** Czas wysyłki od tylu godzin wzwyż oznaczamy jako długą dostawę z Amazona. */
@@ -128,10 +128,12 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
       alerts.push({ ...base, id: `noprice:${x.offer_id}`, type: 'amazon_unavailable', version: `${x.price_read_at}|${x.error}`, at: x.checked_at,
         message: `${x.error}.${x.price != null ? ` Ostatnia znana cena ${formatPLN(Number(x.price))}${read}.` : ''}` });
     }
-    if (sale !== UNAVAILABLE_PRICE && x.price != null && x.prev_price != null && x.price_changed_at && Date.parse(x.price_changed_at) >= Date.parse(since)) {
+    const better = manualIds.has(x.offer_id) ? undefined : suggested(x);
+    const settled = x.margin_pct != null && costChangeSettled(low(Number(x.sale_gross), Number(x.margin_pct), Number(x.profit_net)), Number(x.sale_gross), better);
+    if (!settled && sale !== UNAVAILABLE_PRICE && x.price != null && x.prev_price != null && x.price_changed_at && Date.parse(x.price_changed_at) >= Date.parse(since)) {
       alerts.push({ ...base, id: `price:${x.offer_id}`, type: 'amazon_price', version: x.price_changed_at, at: x.price_changed_at,
         // Decyzję o propozycji pokazuje alert o marży, a o cenie ustawionej w Allegro alert manual_price.
-        price: { offerRowId: x.offer_id, proposal: null, suggested: manualIds.has(x.offer_id) ? undefined : suggested(x) },
+        price: { offerRowId: x.offer_id, proposal: null, suggested: better },
         message: `Koszt zakupu z ${formatPLN(Number(x.prev_price))} na ${formatPLN(Number(x.price))}${read}. Cena Allegro ${x.sale_gross != null ? formatPLN(Number(x.sale_gross)) : '—'}, marża ${x.margin_pct != null ? `${Number(x.margin_pct).toFixed(2)}%` : 'brak danych'}.` });
     }
     const p = latest.get(x.offer_id);

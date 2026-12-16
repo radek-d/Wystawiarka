@@ -9,6 +9,7 @@ import { ConfirmDialog } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
 import { readOfferAmazonNow } from '@/components/DeliveryRefresher';
 import { PriceButton } from '@/components/PriceChange';
+import { isExtensionWorking } from '@/lib/extensionBridge';
 import { editOffer, loadOfferForEdit, removeOffer, type EditLoad, type OfferValues, type PriceMargin } from './actions';
 
 export function ImportButton({ accountId, accountName }: { accountId: string; accountName: string }) {
@@ -221,6 +222,8 @@ export function RefreshAmazonButton({ accountId, accountName }: { accountId: str
       onClick={async () => {
         setProgress('Szukam ofert…');
         try {
+          // Najpierw wtyczka: pobranie listy oznacza oferty jako sprawdzone na 6 godzin.
+          if (!(await isExtensionWorking())) { toast.warning('Brak działającej wtyczki Galeria Amazon. Włącz ją i odśwież stronę (F5).'); return; }
           const { offers } = await api<{ offers: { offerId: string; url: string }[] }>(`/api/amazon/refresh?account=${accountId}&force=1`);
           if (!offers.length) { toast.info('Żadna oferta na tym koncie nie ma linku amazon.pl.'); return; }
           let ok = 0, changed = 0, failed = 0;

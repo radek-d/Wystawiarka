@@ -20,11 +20,13 @@ function Margin({ q }: { q: PriceQuote | null | undefined }) {
 }
 
 /** initialPrice: cena z historii do przywrócenia; bez niej okno proponuje najniższą cenę ,99 spełniającą próg. */
-export function PriceButton({ offerId, label = 'Zmień cenę', initialPrice, variant = 'default' }: {
+export function PriceButton({ offerId, label = 'Zmień cenę', initialPrice, variant = 'default', openWithSuggestion = false }: {
+  /** Okno otwiera się od razu z wyliczoną ceną ,99 (po dopisaniu linku Amazon do starej oferty). */
+  openWithSuggestion?: boolean;
   offerId: string; label?: string; initialPrice?: number; variant?: 'default' | 'outline' | 'ghost';
 }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(openWithSuggestion);
   const [data, setData] = useState<PriceDialogData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [price, setPrice] = useState('');
@@ -52,10 +54,18 @@ export function PriceButton({ offerId, label = 'Zmień cenę', initialPrice, var
     if (!r.ok) { setLoadError(r.error); return; }
     setData(r.data);
     setPairId(r.data.pairs.length === 1 ? r.data.pairs[0].id : null);
-    // Ceny ustawionej w Allegro nie podmieniamy podpowiedzią: nową kwotę wpisuje człowiek.
-    const start = initialPrice ?? (r.data.offer.manual ? r.data.offer.currentPrice : r.data.suggested);
+    // Ceny ustawionej w Allegro ani ceny z dobrą marżą nie podmieniamy podpowiedzią: nową kwotę wpisuje człowiek.
+    const keep = !openWithSuggestion && (r.data.offer.manual || r.data.offer.now?.meetsThreshold);
+    const start = initialPrice ?? (keep ? r.data.offer.currentPrice : r.data.suggested);
     setPrice(start != null ? start.toFixed(2).replace('.', ',') : '');
   }
+
+  useEffect(() => {
+    if (!openWithSuggestion) return;
+    const t = setTimeout(() => void load(), 0);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- tylko przy pierwszym pokazaniu
+  }, []);
 
   useEffect(() => {
     if (!open || !ids || !(value > 0)) return;
@@ -140,12 +150,12 @@ export function PriceButton({ offerId, label = 'Zmień cenę', initialPrice, var
                 <input type="checkbox" className="mt-1" checked={acceptBelow} onChange={(e) => setAcceptBelow(e.target.checked)} /> <span>Potwierdzam cenę poniżej progu marży</span>
               </label>
             ) : <p className="text-bad">Ta cena jest poniżej progu. Może ją zatwierdzić tylko szefostwo lub administrator.</p>)}
-            {legacy && (data.fullAccess ? (
+            {legacy && (
               <label className="flex items-start gap-2 rounded-lg border border-bad/40 p-2">
                 <input type="checkbox" className="mt-1" checked={legacyConsent} onChange={(e) => setLegacyConsent(e.target.checked)} />
                 <span>Zgadzam się na zmianę ceny <b>starej oferty spoza Wystawiarki</b> ({items.filter((i) => i.legacy).map((i) => `AL ${i.allegroOfferId}`).join(', ')}) w Allegro.</span>
               </label>
-            ) : <p className="text-bad">Cenę starej oferty spoza Wystawiarki może zmienić tylko szefostwo lub administrator.</p>)}
+            )}
           </div>
         )}
       </ConfirmDialog>

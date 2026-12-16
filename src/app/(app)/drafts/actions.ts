@@ -513,7 +513,7 @@ export async function dueOfferAmazonChecks(limit = 5, opts: { accountId?: string
   if (!offers?.length) return [];
   const { data: checks } = await sb.from('offer_amazon').select('offer_id, checked_at').in('offer_id', offers.map((o) => o.id));
   const checkedAt = new Map((checks ?? []).map((c) => [c.offer_id, c.checked_at ? Date.parse(c.checked_at) : 0]));
-  // force: ręczne „Odśwież ceny Amazon” — wszystkie oferty konta z linkiem, bez czekania 6 h.
+  // force: ręczne „Odśwież ceny i dostawy Amazon” — wszystkie oferty konta z linkiem, bez czekania 6 h.
   const cutoff = opts.force ? Infinity : Date.now() - DELIVERY_REFRESH_HOURS * 3_600_000;
   const due = offers.filter((o) => (checkedAt.get(o.id) ?? 0) < cutoff)
     .sort((a, b) => (checkedAt.get(a.id) ?? 0) - (checkedAt.get(b.id) ?? 0))
@@ -526,7 +526,7 @@ export async function dueOfferAmazonChecks(limit = 5, opts: { accountId?: string
 
 const SaveOfferAmazonInput = z.object({ offerId: z.uuid(), product: z.unknown().optional(), error: z.string().max(500).nullish() });
 
-/** Zapis odczytu karty amazon.pl przez wtyczkę dla oferty (cena, termin dostawy, marża). W Allegro nic się nie zmienia. */
+/** Zapis odczytu karty amazon.pl przez wtyczkę dla oferty (cena, termin dostawy, marża). W Allegro zmienia się tylko czas wysyłki. */
 export async function saveOfferAmazonRead(input: z.input<typeof SaveOfferAmazonInput>) {
   try {
     const parsed = SaveOfferAmazonInput.parse(input);

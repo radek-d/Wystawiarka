@@ -1,7 +1,7 @@
 import 'server-only';
 
-import { parseDeliveryDate } from '@/lib/amazonDelivery';
-import { recordDelivery } from '@/lib/deliverySync';
+import { handlingTimeFor, parseDeliveryDate } from '@/lib/amazonDelivery';
+import { applyHandlingTime, recordDelivery } from '@/lib/deliverySync';
 import { nextProposalStep } from '@/lib/priceRules';
 import { calculationSnapshot, pricingSettings, suggestPrice99 } from '@/lib/pricingServer';
 import { supabaseAdmin } from '@/lib/supabase';
@@ -70,18 +70,22 @@ export async function recalcChangedPrices(accountId: string, limit = 50): Promis
 
 /**
  * Zapisuje odczyt karty amazon.pl dla oferty z linkiem Amazon (także starego asortymentu) i przelicza marżę dla aktualnej ceny Allegro.
- * W Allegro nic nie zmienia: przy marży poniżej progu zapisuje tylko propozycję ceny X,99. Dla ofert z Wystawiarki przekazuje też
- * termin dostawy do szkicu (recordDelivery ustawia czas wysyłki tylko w ofertach utworzonych przez Wystawiarkę).
+ * Ceny w Allegro nie zmienia: przy marży poniżej progu zapisuje tylko propozycję ceny X,99. Z terminu dostawy ustawia w Allegro
+ * czas wysyłki: w ofercie Wystawiarki przez szkic (recordDelivery), w starej ofercie tylko wtedy, gdy ma dopisany link Amazon.
  */
 export async function recordOfferAmazon(offerId: string, read: { price: number | null; currency: string | null; deliveryText?: string | null; error?: string | null }) {
   const admin = supabaseAdmin();
-  const { data: o } = await admin.from('offers').select('id, allegro_account_id, draft_id, category_id, price_gross, price_manual_at, amazon_url').eq('id', offerId).single();
+  const { data: o } = await admin.from('offers').select('id, allegro_account_id, allegro_offer_id, draft_id, category_id, price_gross, price_manual_at, amazon_url').eq('id', offerId).single();
   if (!o) return { ok: false as const, error: 'Nie znaleziono oferty' };
   const now = new Date().toISOString();
   const base = { offer_id: o.id, allegro_account_id: o.allegro_account_id, checked_at: now };
 
+  // Wynik ustawienia czasu wysyłki w Allegro do komunikatu po ręcznym odświeżeniu; jego błąd nie blokuje zapisu ceny.
+  let handling: string | null = null;
+  const failed = () => 'błąd: Allegro nie odpowiedziało';
   if (o.draft_id && (read.error || read.deliveryText !== undefined)) {
-    await recordDelivery(o.draft_id, read.error ? { deliveryText: null, error: read.error } : { deliveryText: read.deliveryText ?? null }).catch(() => undefined);
+    handling = await recordDelivery(o.draft_id, read.error ? { deliveryText: null, error: read.error } : { deliveryText: read.deliveryText ?? null })
+      .then((r) => (r.ok ? r.applied : null), failed);
   }
   if (read.error) {
     await admin.from('offer_amazon').upsert({ ...base, error: read.error.slice(0, 500) });
@@ -89,10 +93,13 @@ export async function recordOfferAmazon(offerId: string, read: { price: number |
   }
   const delivery = read.deliveryText === undefined ? {}
     : { delivery_text: read.deliveryText?.slice(0, 300) ?? null, delivery_date: parseDeliveryDate(read.deliveryText ?? null, now) };
+  if (!o.draft_id && o.amazon_url && 'delivery_date' in delivery && delivery.delivery_date) {
+    handling = await applyHandlingTime(null, o.allegro_account_id, o.allegro_offer_id, handlingTimeFor(delivery.delivery_date, now)).catch(failed);
+  }
   if (read.price == null || read.currency !== 'PLN') {
     const error = read.price == null ? 'Nie odczytano ceny z karty amazon.pl (produkt może być niedostępny)' : `Cena w walucie ${read.currency} — obsługujemy tylko PLN`;
     await admin.from('offer_amazon').upsert({ ...base, ...delivery, error });
-    return { ok: true as const, price: null };
+    return { ok: true as const, price: null, handling };
   }
 
   const { data: prev } = await admin.from('offer_amazon').select('price, price_read_at, prev_price, prev_read_at, price_changed_at').eq('offer_id', o.id).maybeSingle();
@@ -114,5 +121,5 @@ export async function recordOfferAmazon(offerId: string, read: { price: number |
   if (changed || prev?.price == null) {
     await admin.from('amazon_price_history').insert({ offer_id: o.id, allegro_account_id: o.allegro_account_id, amazon_source_id: source?.id ?? null, price: read.price, read_at: now });
   }
-  return { ok: true as const, price: read.price, changed };
+  return { ok: true as const, price: read.price, changed, handling };
 }

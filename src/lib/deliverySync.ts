@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { allegro } from '@/lib/allegroClient';
-import { handlingTimeFor, parseDeliveryDate } from '@/lib/amazonDelivery';
+import { handlingLabel, handlingTimeFor, parseDeliveryDate } from '@/lib/amazonDelivery';
 import { logDiagnostic } from '@/lib/diagnosticsServer';
 import { supabaseAdmin } from '@/lib/supabase';
 
@@ -19,7 +19,7 @@ type Offer = {
 /**
  * Zapisuje termin dostawy z amazon.pl dla szkicu. Gdy szkic ma już ofertę utworzoną przez Wystawiarkę,
  * ustawia w Allegro czas wysyłki wyliczony z terminu (decyzja Tomka 11.12.2026: automatycznie, bez akceptacji).
- * Ofert spoza Wystawiarki nigdy nie zmienia: oferta musi mieć external.id równe id szkicu.
+ * Oferta szkicu musi mieć external.id równe id szkicu. Stare oferty z linkiem Amazon obsługuje recordOfferAmazon.
  */
 export async function recordDelivery(draftId: string, read: { deliveryText: string | null; error?: string | null }) {
   const admin = supabaseAdmin();
@@ -43,29 +43,32 @@ export async function recordDelivery(draftId: string, read: { deliveryText: stri
   return { ok: true as const, deliveryDate, handlingTime, applied: await applyHandlingTime(d.id, d.allegro_account_id, d.allegro_offer_id, handlingTime) };
 }
 
-async function applyHandlingTime(draftId: string, accountId: string, offerId: string, handlingTime: string): Promise<string> {
+/** draftId null: stara oferta, w której człowiek dopisał link Amazon (decyzja Tomka 16.12.2026). Innych starych ofert nie wolno tu podawać. */
+export async function applyHandlingTime(draftId: string | null, accountId: string, offerId: string, handlingTime: string): Promise<string> {
   const admin = supabaseAdmin();
   const path = `/sale/product-offers/${encodeURIComponent(offerId)}`;
   const { data: offer } = await allegro<Offer>(accountId, path);
-  // Tylko oferty utworzone przez Wystawiarkę z tego szkicu; stary asortyment jest tylko do odczytu.
-  if (offer.external?.id !== draftId) return 'pominięto: oferta spoza Wystawiarki';
+  if (draftId && offer.external?.id !== draftId) return 'pominięto: oferta spoza Wystawiarki';
   if (offer.publication?.status === 'ENDED') return 'pominięto: oferta zakończona';
   const current = offer.delivery?.handlingTime ?? null;
+  const markApplied = async () => {
+    if (draftId) await admin.from('draft_delivery').update({ applied_handling_time: handlingTime, applied_at: new Date().toISOString() }).eq('draft_id', draftId);
+  };
   if (current === handlingTime) {
-    await admin.from('draft_delivery').update({ applied_handling_time: handlingTime, applied_at: new Date().toISOString() }).eq('draft_id', draftId);
+    await markApplied();
     return 'bez zmian';
   }
   const request = { delivery: { ...offer.delivery, handlingTime } };
   const { data: op } = await admin.from('allegro_operations').insert({
     allegro_account_id: accountId, draft_id: draftId, kind: 'set_handling_time', allegro_offer_id: offerId, status: 'sent',
-    idempotency_key: `handling:${draftId}:${handlingTime}:${Date.now()}`, request: { from: current, ...request },
+    idempotency_key: `handling:${draftId ?? offerId}:${handlingTime}:${Date.now()}`, request: { from: current, ...request },
   }).select('id').single();
   try {
     await allegro(accountId, path, { method: 'PATCH', body: request });
     await admin.from('allegro_operations').update({ status: 'confirmed', updated_at: new Date().toISOString() }).eq('id', op?.id ?? '');
-    await admin.from('draft_delivery').update({ applied_handling_time: handlingTime, applied_at: new Date().toISOString() }).eq('draft_id', draftId);
+    await markApplied();
     await admin.from('offers').update({ handling_time: handlingTime, handling_read_at: new Date().toISOString() }).eq('allegro_account_id', accountId).eq('allegro_offer_id', offerId);
-    return `zmieniono z ${current ?? 'brak'} na ${handlingTime}`;
+    return `zmieniono z ${handlingLabel(current)} na ${handlingLabel(handlingTime)}`;
   } catch (e) {
     const error = e instanceof Error ? e.message : 'Błąd Allegro';
     await admin.from('allegro_operations').update({ status: 'failed', error, updated_at: new Date().toISOString() }).eq('id', op?.id ?? '');

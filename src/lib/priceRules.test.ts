@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approvalBlocker, asksAboutManualPrice, costIsStale, nextProposalStep, type ApprovalCheck } from './priceRules';
+import { approvalBlocker, asksAboutManualPrice, costIsStale, editBlocker, nextProposalStep, type ApprovalCheck } from './priceRules';
 
 const v = { current_price: '100.00', proposed_price: '129.99', purchase_gross: '70.00' };
 const now = { current_price: 100, proposed_price: 129.99, purchase_gross: 70, below: true };
@@ -50,10 +50,20 @@ describe('approvalBlocker', () => {
   it('pracownica może zatwierdzić cenę powyżej progu w ofercie Wystawiarki', () => {
     expect(approvalBlocker(ok)).toBeNull();
   });
-  it('stara oferta wymaga pełnych uprawnień i osobnej zgody', () => {
-    expect(approvalBlocker({ ...ok, legacy: true, legacyConsent: true })).not.toBeNull();
+  it('stara oferta wymaga osobnej zgody, także od szefostwa; pracownica może ją dać', () => {
+    expect(approvalBlocker({ ...ok, legacy: true })).not.toBeNull();
     expect(approvalBlocker({ ...ok, legacy: true, fullAccess: true })).not.toBeNull();
-    expect(approvalBlocker({ ...ok, legacy: true, fullAccess: true, legacyConsent: true })).toBeNull();
+    expect(approvalBlocker({ ...ok, legacy: true, legacyConsent: true })).toBeNull();
+    expect(approvalBlocker({ ...ok, legacy: true, legacyConsent: true, meetsThreshold: false, acceptBelow: true })).not.toBeNull();
+  });
+  it('edycja z rejestru: pracownica zmienia cenę, starą ofertę tylko ze zgodą', () => {
+    const edit = { legacy: true, legacyConsent: true, fullAccess: false, titleOrStockChanged: false };
+    expect(editBlocker(edit)).toBeNull();
+    expect(editBlocker({ ...edit, legacyConsent: false })).not.toBeNull();
+    expect(editBlocker({ ...edit, legacyConsent: false, fullAccess: true })).not.toBeNull();
+    expect(editBlocker({ ...edit, titleOrStockChanged: true })).not.toBeNull();
+    expect(editBlocker({ ...edit, titleOrStockChanged: true, fullAccess: true })).toBeNull();
+    expect(editBlocker({ ...edit, legacy: false, legacyConsent: false })).toBeNull();
   });
   it('cena poniżej progu: tylko szefostwo i tylko świadomie', () => {
     expect(approvalBlocker({ ...ok, meetsThreshold: false, acceptBelow: true })).not.toBeNull();

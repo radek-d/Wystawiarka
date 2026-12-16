@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
 import { readOfferAmazonNow } from '@/components/DeliveryRefresher';
+import { PriceButton } from '@/components/PriceChange';
 import { editOffer, loadOfferForEdit, removeOffer, type EditLoad, type OfferValues, type PriceMargin } from './actions';
 
 export function ImportButton({ accountId, accountName }: { accountId: string; accountName: string }) {
@@ -72,7 +73,7 @@ export function RemoveOfferButton({ id, offerId, title, status, accountName, leg
   );
 }
 
-/** Szybka edycja: oferty Wystawiarki — tytuł, cena i liczba sztuk w Allegro; stary asortyment — tylko link Amazon. */
+/** Szybka edycja: tytuł, cena i liczba sztuk w Allegro oraz link Amazon; stary asortyment wymaga zaznaczenia zgody. */
 export function EditOfferButton({ id, offerId, title, accountName }: { id: string; offerId: string; title: string; accountName: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -81,15 +82,19 @@ export function EditOfferButton({ id, offerId, title, accountName }: { id: strin
   const [expected, setExpected] = useState<OfferValues | null>(null);
   const [below, setBelow] = useState<PriceMargin | null>(null);
   const [acceptBelow, setAcceptBelow] = useState(false);
+  const [legacyConsent, setLegacyConsent] = useState(false);
+  const [askPrice, setAskPrice] = useState(false);
 
   const fill = (v: OfferValues | undefined, amazonUrl: string | null | undefined) => {
     setExpected(v ?? null);
     setBelow(null);
     setAcceptBelow(false);
+    setLegacyConsent(false);
     setForm({ title: v?.title ?? '', price: v ? v.price.toFixed(2) : '', stock: v ? String(v.stock) : '', amazonUrl: amazonUrl ?? '' });
   };
   const openDialog = async () => {
     setOpen(true);
+    setAskPrice(false);
     setLoad(null);
     const r = await loadOfferForEdit(id);
     setLoad(r);
@@ -106,11 +111,13 @@ export function EditOfferButton({ id, offerId, title, accountName }: { id: strin
   return (
     <>
       <Button size="sm" variant="outline" onClick={openDialog}>Edytuj</Button>
+      {askPrice && <PriceButton offerId={id} variant="outline" openWithSuggestion />}
       <ConfirmDialog open={open} onOpenChange={setOpen} title="Edytuj ofertę" description={`${title} · AL ${offerId} · konto ${accountName}`}
         confirmLabel={changes.length ? `Zapisz i wyślij do Allegro (${accountName})` : 'Zapisz'}
         onConfirm={async () => {
           if (!load?.ok) return load?.error ?? 'Oferta jeszcze się wczytuje';
-          const r = await editOffer(id, { amazonUrl: form.amazonUrl || null, values: load.legacy ? undefined : values, expected: expected ?? undefined, acceptBelowThreshold: acceptBelow });
+          if (load.legacy && changes.length && !legacyConsent) return 'Zaznacz zgodę na zmianę starej oferty.';
+          const r = await editOffer(id, { amazonUrl: form.amazonUrl || null, values, expected: expected ?? undefined, acceptBelowThreshold: acceptBelow, legacyConsent });
           if (r.belowThreshold && r.margin) {
             setBelow(r.margin);
             return 'Cena jest poniżej progu marży — sprawdź wyliczenie i potwierdź, jeśli to świadoma decyzja.';
@@ -123,7 +130,12 @@ export function EditOfferButton({ id, offerId, title, accountName }: { id: strin
           router.refresh();
           // Nowy link: od razu odczytujemy cenę z amazon.pl przez wtyczkę (w tle, okno już się zamyka).
           if (form.amazonUrl.trim() && form.amazonUrl.trim() !== (load.amazonUrl ?? '')) {
-            void readOfferAmazonNow(id, form.amazonUrl.trim()).then((x) => { (x.ok ? toast.success : toast.warning)(x.message); router.refresh(); });
+            void readOfferAmazonNow(id, form.amazonUrl.trim()).then((x) => {
+              (x.ok ? toast.success : toast.warning)(x.message);
+              // Stara oferta: od razu pokazujemy wyliczoną cenę do zatwierdzenia (chyba że cenę zmieniono w tym samym zapisie).
+              if (x.ok && load.legacy && !changes.length) setAskPrice(true);
+              router.refresh();
+            });
           }
           return null;
         }}>
@@ -131,8 +143,8 @@ export function EditOfferButton({ id, offerId, title, accountName }: { id: strin
         {load && !load.ok && <p className="text-bad">{load.error}</p>}
         {load?.ok && (
           <div className="space-y-3">
-            {load.legacy ? (
-              <p className="rounded border border-warn/40 p-2">To <b>stara oferta spoza Wystawiarki</b> — w rejestrze możesz zmienić tylko link Amazon. W Allegro nic się nie zmieni.</p>
+            {!load.values ? (
+              <p className="rounded border border-warn/40 p-2">Nie udało się wczytać tej oferty z Allegro ({load.error}). Możesz teraz zmienić tylko link Amazon.</p>
             ) : (
               <>
                 <label className="block">Tytuł ({form.title.trim().length}/75)
@@ -151,12 +163,19 @@ export function EditOfferButton({ id, offerId, title, accountName }: { id: strin
             )}
             <label className="block">Link Amazon
               <input className={field} placeholder="https://www.amazon.pl/dp/…" value={form.amazonUrl} onChange={(e) => setForm({ ...form, amazonUrl: e.target.value })} />
+              {load.legacy && <span className="text-xs text-muted-foreground">Z linkiem Wystawiarka sama ustawia w Allegro czas wysyłki tej oferty według terminu dostawy z amazon.pl. Cenę wyliczy i pokaże do zatwierdzenia.</span>}
             </label>
             {changes.length > 0 && (
               <div className="rounded border p-2">
                 <p className="font-medium">Zmiany w Allegro na koncie {accountName}:</p>
                 <ul className="mt-1 space-y-1">{changes.map(([k, a, b]) => <li key={k}><b>{k}:</b> {a} → {b}</li>)}</ul>
               </div>
+            )}
+            {load.legacy && changes.length > 0 && (
+              <label className="flex items-start gap-2 rounded border border-bad/40 p-2">
+                <input type="checkbox" className="mt-1" checked={legacyConsent} onChange={(e) => setLegacyConsent(e.target.checked)} />
+                <span>To <b>stara oferta spoza Wystawiarki</b>. Wyrażam zgodę na jej zmianę w Allegro. Bez odczytanej ceny z Amazon marża nie jest sprawdzana.</span>
+              </label>
             )}
             {below && Math.abs(below.priceGross - (values?.price ?? 0)) < 0.005 && (
               <div className="rounded border border-bad/40 p-2">
@@ -180,7 +199,7 @@ export function ReadAmazonButton({ id, url }: { id: string; url: string }) {
   const [busy, setBusy] = useState(false);
   return (
     <button type="button" className="ml-1 inline-flex align-middle text-muted-foreground hover:text-foreground disabled:opacity-50" disabled={busy}
-      title="Odczytaj cenę z amazon.pl teraz" aria-label="Odczytaj cenę z amazon.pl teraz"
+      title="Odczytaj cenę i dostawę z amazon.pl teraz" aria-label="Odczytaj cenę i dostawę z amazon.pl teraz"
       onClick={async () => {
         setBusy(true);
         const x = await readOfferAmazonNow(id, url);
@@ -198,20 +217,22 @@ export function RefreshAmazonButton({ accountId, accountName }: { accountId: str
   const router = useRouter();
   const [progress, setProgress] = useState<string | null>(null);
   return (
-    <Button size="lg" variant="outline" disabled={progress !== null} title={`Odczytaj teraz ceny i dostawy z amazon.pl dla ofert z linkiem na koncie ${accountName}`}
+    <Button size="lg" variant="outline" disabled={progress !== null} title={`Odczytaj teraz ceny i dostawy z amazon.pl dla ofert z linkiem na koncie ${accountName} i ustaw w Allegro czas wysyłki`}
       onClick={async () => {
         setProgress('Szukam ofert…');
         try {
           const { offers } = await api<{ offers: { offerId: string; url: string }[] }>(`/api/amazon/refresh?account=${accountId}&force=1`);
           if (!offers.length) { toast.info('Żadna oferta na tym koncie nie ma linku amazon.pl.'); return; }
-          let ok = 0;
+          let ok = 0, changed = 0, failed = 0;
           for (const [i, item] of offers.entries()) {
             setProgress(`${i + 1}/${offers.length}`);
             const x = await readOfferAmazonNow(item.offerId, item.url);
+            if (x.handling?.startsWith('zmieniono')) changed += 1;
+            else if (x.handling?.startsWith('błąd')) failed += 1;
             if (x.ok) ok += 1;
             else if (x.noExtension) { toast.warning(x.message); return; }
           }
-          (ok === offers.length ? toast.success : toast.warning)(`Odczytano ceny ${ok} z ${offers.length} ofert${ok < offers.length ? ' — szczegóły w Alertach' : ''}.`);
+          (ok === offers.length && !failed ? toast.success : toast.warning)(`Odczytano ceny ${ok} z ${offers.length} ofert. Czas wysyłki w Allegro: zmieniony w ${changed}${failed ? `, błąd w ${failed}` : ''}.${ok < offers.length || failed ? ' Szczegóły w Alertach.' : ''}`);
         } catch (e) {
           toast.error(e instanceof ApiError ? e.message : 'Nie udało się odświeżyć cen');
         } finally {
@@ -219,7 +240,7 @@ export function RefreshAmazonButton({ accountId, accountName }: { accountId: str
           router.refresh();
         }
       }}>
-      <RefreshCw className={progress ? 'size-4 animate-spin' : 'size-4'} /> {progress ? `Odświeżanie ${progress}` : 'Odśwież ceny Amazon'}
+      <RefreshCw className={progress ? 'size-4 animate-spin' : 'size-4'} /> {progress ? `Odświeżanie ${progress}` : 'Odśwież ceny i dostawy Amazon'}
     </Button>
   );
 }

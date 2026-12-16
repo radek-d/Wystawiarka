@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { allegro, AllegroError, commissionPreview } from '@/lib/allegroClient';
 import { normalizeAmazonUrl } from '@/lib/amazonSource';
 import { recalcOffer } from '@/lib/offerAmazonSync';
+import { editBlocker } from '@/lib/priceRules';
 import { calculate, formatPct, meetsThreshold, requiredMargin } from '@/lib/pricingCalculator';
 import { pricingSettings } from '@/lib/pricingServer';
 import { ConfigError, HttpError, requireSession, supabaseAdmin } from '@/lib/supabase';
@@ -124,8 +125,8 @@ export async function removeOffer(id: string, expectedStatus: string | null, leg
 }
 
 // ---------- Szybka edycja oferty z rejestru ----------
-// Oferty Wystawiarki: tytuł, cena i liczba sztuk trafiają do Allegro po potwierdzeniu (cenę może zmienić każdy z dostępem
-// do konta, tytuł i liczbę sztuk — szefostwo i administrator). Stary asortyment (bez szkicu): tylko link Amazon w Wystawiarce.
+// Tytuł, cena i liczba sztuk trafiają do Allegro po potwierdzeniu (cenę może zmienić każdy z dostępem do konta, tytuł i liczbę
+// sztuk — szefostwo i administrator). Stary asortyment (bez szkicu) wymaga dodatkowo zgody zaznaczonej dla tej jednej oferty.
 
 export type OfferValues = { title: string; price: number; stock: number };
 export type EditLoad = { ok: boolean; error?: string; legacy?: boolean; amazonUrl?: string | null; values?: OfferValues; fullAccess?: boolean };
@@ -137,12 +138,16 @@ export type PriceMargin = {
 /** belowThreshold: cena poniżej progu marży — ponów z acceptBelowThreshold: true po świadomym potwierdzeniu. */
 export type EditResult = { ok: boolean; message?: string; error?: string; current?: OfferValues; margin?: PriceMargin; belowThreshold?: boolean };
 
-type AllegroOffer = { name?: string; sellingMode?: { price?: { amount?: string } }; stock?: { available?: number } };
-const readValues = (o: AllegroOffer): OfferValues => ({ title: o.name ?? '', price: Number(o.sellingMode?.price?.amount ?? 0), stock: o.stock?.available ?? 0 });
+type AllegroOffer = { name?: string; sellingMode?: { format?: string; price?: { amount?: string; currency?: string } }; stock?: { available?: number; unit?: string } };
+function readValues(o: AllegroOffer): OfferValues {
+  const m = o.sellingMode;
+  if ((m?.format && m.format !== 'BUY_NOW') || (m?.price?.currency && m.price.currency !== 'PLN')) throw new HttpError(409, 'To nie jest oferta „Kup teraz” w złotych — zmień ją w Allegro.');
+  return { title: o.name ?? '', price: Number(m?.price?.amount ?? 0), stock: o.stock?.available ?? 0 };
+}
 const sameValues = (a: OfferValues, b: OfferValues) => a.title === b.title && Math.abs(a.price - b.price) < 0.005 && a.stock === b.stock;
 
 async function editableRow(id: string, allowedAccountIds: string[]) {
-  const { data: row } = await supabaseAdmin().from('offers').select('id, allegro_account_id, allegro_offer_id, draft_id, amazon_url').eq('id', z.uuid().parse(id)).maybeSingle();
+  const { data: row } = await supabaseAdmin().from('offers').select('id, allegro_account_id, allegro_offer_id, draft_id, amazon_url, category_id').eq('id', z.uuid().parse(id)).maybeSingle();
   if (!row || !allowedAccountIds.includes(row.allegro_account_id)) throw new HttpError(404, 'Nie znaleziono oferty');
   return row;
 }
@@ -151,9 +156,15 @@ export async function loadOfferForEdit(id: string): Promise<EditLoad> {
   try {
     const s = await requireSession();
     const row = await editableRow(id, s.accountIds);
-    if (!row.draft_id) return { ok: true, legacy: true, amazonUrl: row.amazon_url };
-    const { data } = await allegro<AllegroOffer>(row.allegro_account_id, `/sale/product-offers/${row.allegro_offer_id}`);
-    return { ok: true, legacy: false, amazonUrl: row.amazon_url, values: readValues(data), fullAccess: s.fullAccess };
+    const base = { ok: true, legacy: !row.draft_id, amazonUrl: row.amazon_url, fullAccess: s.fullAccess };
+    try {
+      const { data } = await allegro<AllegroOffer>(row.allegro_account_id, `/sale/product-offers/${row.allegro_offer_id}`);
+      return { ...base, values: readValues(data) };
+    } catch (e) {
+      // Link Amazon starej oferty da się dopisać także wtedy, gdy Allegro nie zwraca jej danych.
+      if (base.legacy) return { ...base, error: e instanceof HttpError || e instanceof ConfigError ? e.message : 'Brak odpowiedzi z Allegro' };
+      throw e;
+    }
   } catch (e) {
     return { ok: false, error: e instanceof HttpError || e instanceof ConfigError ? e.message : 'Nie udało się wczytać oferty' };
   }
@@ -164,6 +175,7 @@ const EditInput = z.object({
   values: z.object({ title: z.string().trim().min(1).max(75), price: z.number().positive().max(1_000_000), stock: z.number().int().min(0).max(100_000) }).optional(),
   expected: z.object({ title: z.string(), price: z.number(), stock: z.number().int() }).optional(),
   acceptBelowThreshold: z.boolean().optional(),
+  legacyConsent: z.boolean().optional(),
 });
 
 export async function editOffer(id: string, raw: z.input<typeof EditInput>): Promise<EditResult> {
@@ -190,27 +202,29 @@ export async function editOffer(id: string, raw: z.input<typeof EditInput>): Pro
     }
 
     if (input.values && input.expected && !sameValues(input.values, input.expected)) {
-      // Stary asortyment: żadnych zmian w Allegro z rejestru (decyzja Tomka z 10.12.2026).
-      if (!row.draft_id) return { ok: false, error: 'To stara oferta spoza Wystawiarki — w rejestrze można zmienić tylko link Amazon.' };
       const v = input.values, exp = input.expected;
-      if ((v.title !== exp.title || v.stock !== exp.stock) && !s.fullAccess) {
-        return { ok: false, error: 'Tytuł i liczbę sztuk zmienia szefostwo lub administrator. Możesz zmienić cenę.' };
-      }
+      const blocked = editBlocker({ legacy: !row.draft_id, legacyConsent: !!input.legacyConsent, fullAccess: s.fullAccess, titleOrStockChanged: v.title !== exp.title || v.stock !== exp.stock });
+      if (blocked) return { ok: false, error: blocked };
 
       // Ponowna walidacja: zmiana dotyczy wartości widzianych w oknie; jeśli Allegro ma inne, prosimy o ponowne potwierdzenie.
       const path = `/sale/product-offers/${row.allegro_offer_id}`;
-      const current = readValues((await allegro<AllegroOffer>(row.allegro_account_id, path)).data);
+      const { data: live } = await allegro<AllegroOffer>(row.allegro_account_id, path);
+      const current = readValues(live);
       if (!sameValues(current, exp)) return { ok: false, current, error: 'Oferta w Allegro zmieniła się od otwarcia okna. Sprawdź aktualne wartości i potwierdź ponownie.' };
 
       const priceChanged = Math.abs(v.price - exp.price) >= 0.005;
-      // Marża dla nowej ceny (ten sam kalkulator i prowizja z Allegro co w kreatorze), gdy szkic ma koszt zakupu i kategorię.
+      // Marża dla nowej ceny (ten sam kalkulator i prowizja z Allegro co w kreatorze), gdy znamy koszt zakupu i kategorię:
+      // ze szkicu, a dla starej oferty z ostatniego odczytu amazon.pl.
       let margin: PriceMargin | undefined;
       if (priceChanged) {
-        const { data: draft } = await admin.from('drafts').select('purchase_gross, category_id').eq('id', row.draft_id).maybeSingle();
-        if (draft?.purchase_gross != null && draft.category_id) {
+        const { data: basis } = row.draft_id
+          ? await admin.from('drafts').select('purchase_gross, category_id').eq('id', row.draft_id).maybeSingle()
+          : await admin.from('offer_amazon').select('purchase_gross:price').eq('offer_id', row.id).not('price_read_at', 'is', null).maybeSingle();
+        const categoryId = basis && 'category_id' in basis ? basis.category_id : row.category_id;
+        if (basis?.purchase_gross != null && categoryId) {
           const { thresholds, deliveryFeeGross, minProfitNet } = await pricingSettings();
-          const purchaseGross = Number(draft.purchase_gross);
-          const commissionGross = await commissionPreview(row.allegro_account_id, draft.category_id, v.price);
+          const purchaseGross = Number(basis.purchase_gross);
+          const commissionGross = await commissionPreview(row.allegro_account_id, categoryId, v.price);
           const r = calculate({ saleGross: v.price, purchaseGross, commissionGross, deliveryFeeGross });
           margin = {
             priceGross: v.price, purchaseGross, commissionGross, profitNet: r.profitNet, marginPct: r.marginPct,
@@ -236,11 +250,11 @@ export async function editOffer(id: string, raw: z.input<typeof EditInput>): Pro
       const body: Record<string, unknown> = {};
       if (v.title !== exp.title) body.name = v.title;
       if (priceChanged) body.sellingMode = { price: { amount: v.price.toFixed(2), currency: 'PLN' } };
-      if (v.stock !== exp.stock) body.stock = { available: v.stock, unit: 'UNIT' };
+      if (v.stock !== exp.stock) body.stock = { available: v.stock, unit: live.stock?.unit ?? 'UNIT' };
 
       const { data: approval, error: apErr } = await admin.from('approvals').insert({
         subject_type: 'offer_edit', subject_id: row.id, allegro_account_id: row.allegro_account_id, approved_by: s.userId,
-        scope: { allegro_offer_id: row.allegro_offer_id, before: exp, after: v, margin: margin ?? null, accept_below_threshold: !!input.acceptBelowThreshold },
+        scope: { allegro_offer_id: row.allegro_offer_id, before: exp, after: v, margin: margin ?? null, accept_below_threshold: !!input.acceptBelowThreshold, legacy_offer: !row.draft_id, legacy_consent: !!input.legacyConsent },
       }).select('id').single();
       if (apErr || !approval) return { ok: false, error: 'Nie udało się zapisać decyzji — nic nie wysłano do Allegro. Spróbuj ponownie.' };
       const { data: op, error: opErr } = await admin.from('allegro_operations').insert({

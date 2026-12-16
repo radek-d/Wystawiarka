@@ -19,7 +19,7 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Błąd odcz
 /**
  * Gdy Wystawiarka jest otwarta, a wtyczka aktywna, co 15 minut czyta w tle karty amazon.pl (po kilka, każda najwyżej co 6 h):
  * ceny i terminy dostawy ofert z linkiem Amazon (także starych) oraz terminy dostawy szkiców. Serwer przelicza marżę
- * i ustawia czas wysyłki tylko w ofertach utworzonych przez Wystawiarkę.
+ * i ustawia czas wysyłki w Allegro (w starych ofertach tylko tych z dopisanym linkiem Amazon).
  */
 export function DeliveryRefresher() {
   useEffect(() => {
@@ -73,7 +73,7 @@ export const readOfferAmazonNow = (offerId: string, url: string) => readNow({ of
 /** Odczyt ceny źródła zapasowego z karty produktu. */
 export const readSourceNow = (sourceId: string, url: string) => readNow({ sourceId }, url);
 
-async function readNow(target: { offerId: string } | { sourceId: string }, url: string): Promise<{ ok: boolean; message: string; noExtension?: boolean }> {
+async function readNow(target: { offerId: string } | { sourceId: string }, url: string): Promise<{ ok: boolean; message: string; noExtension?: boolean; handling?: string | null }> {
   if (!(isExtensionReady() || (await pingExtension(2000)))) {
     return { ok: false, noExtension: true, message: 'Brak aktywnej wtyczki Galeria Amazon — cena odczyta się, gdy wtyczka będzie włączona.' };
   }
@@ -84,9 +84,11 @@ async function readNow(target: { offerId: string } | { sourceId: string }, url: 
     if (errorText(e) === EXTENSION_GONE) return { ok: false, noExtension: true, message: EXTENSION_GONE };
     body = { ...target, error: errorText(e) };
   }
-  const res = await api<{ ok: boolean; price?: number | null; error?: string }>('/api/amazon/refresh', { json: body }).catch((e) => ({ ok: false, error: errorText(e), price: null }));
+  const res = await api<{ ok: boolean; price?: number | null; error?: string; handling?: string | null }>('/api/amazon/refresh', { json: body }).catch((e) => ({ ok: false, error: errorText(e), price: null }));
   if (!res.ok) return { ok: false, message: res.error ?? 'Nie udało się zapisać odczytu' };
+  const handling = 'handling' in res ? res.handling : null;
+  const note = handling ? ` Czas wysyłki w Allegro: ${handling}.` : '';
   return res.price != null
-    ? { ok: true, message: `Odczytano cenę z amazon.pl: ${res.price.toFixed(2).replace('.', ',')} zł` }
-    : { ok: false, message: 'Nie odczytano ceny z amazon.pl. Produkt może być niedostępny.' };
+    ? { ok: true, handling, message: `Odczytano cenę z amazon.pl: ${res.price.toFixed(2).replace('.', ',')} zł.${note}` }
+    : { ok: false, handling, message: `Nie odczytano ceny z amazon.pl. Produkt może być niedostępny.${note}` };
 }

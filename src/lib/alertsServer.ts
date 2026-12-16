@@ -86,6 +86,8 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
     }
     if (x.price != null && x.prev_price != null && x.price_changed_at && Date.parse(x.price_changed_at) >= Date.parse(since)) {
       alerts.push({ ...base, id: `price:${x.offer_id}`, type: 'amazon_price', version: x.price_changed_at, at: x.price_changed_at,
+        // Decyzję o propozycji pokazuje alert o marży; tu tylko zmiana ceny.
+        price: { offerRowId: x.offer_id, proposal: null },
         message: `Koszt zakupu z ${formatPLN(Number(x.prev_price))} na ${formatPLN(Number(x.price))}${read}. Cena Allegro ${x.sale_gross != null ? formatPLN(Number(x.sale_gross)) : '—'}, marża ${x.margin_pct != null ? `${Number(x.margin_pct).toFixed(2)}%` : 'brak danych'}.` });
     }
     const p = latest.get(x.offer_id);
@@ -126,10 +128,14 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
     alerts.push({ id: `pp:${p.id}`, type: 'price_changed', title: o?.title || o?.allegro_offer_id || 'Oferta', at: p.decided_at, offerId: o?.allegro_offer_id ?? null, draftId: o?.draft_id ?? null,
       message: `Cena z ${formatPLN(Number(p.current_price))} na ${formatPLN(Number(p.final_price))}, potwierdzone przez Allegro. Decyzja: ${who?.full_name || who?.email || '—'}.` });
   }
+  const offerTitle = new Map((prices ?? []).map((x) => {
+    const o = (Array.isArray(x.offers) ? x.offers[0] : x.offers) as { title: string | null; allegro_offer_id: string } | null;
+    return [o?.allegro_offer_id, o?.title];
+  }));
   for (const o of ops ?? []) {
     const req = o.request as { from?: string | null; delivery?: { handlingTime?: string } } | null;
     const change = `z ${handlingLabel(req?.from)} na ${handlingLabel(req?.delivery?.handlingTime)}`;
-    const base = { title: title(o.draft_id), offerId: o.allegro_offer_id, draftId: o.draft_id, at: o.created_at };
+    const base = { title: o.draft_id ? title(o.draft_id) : offerTitle.get(o.allegro_offer_id) || o.allegro_offer_id, offerId: o.allegro_offer_id, draftId: o.draft_id, at: o.created_at };
     if (o.status === 'confirmed') alerts.push({ ...base, id: `op:${o.id}`, type: 'handling_changed', message: `Czas wysyłki w Allegro zmieniony ${change} (termin dostawy amazon.pl).` });
     else if (o.status === 'failed') alerts.push({ ...base, id: `op:${o.id}`, type: 'handling_failed', message: `Nie udało się zmienić czasu wysyłki ${change}: ${o.error ?? 'błąd Allegro'}` });
   }

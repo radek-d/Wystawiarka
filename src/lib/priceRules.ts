@@ -40,13 +40,19 @@ export type ApprovalCheck = {
   costStale: boolean; costChanged: boolean; priceChanged: boolean; samePrice: boolean;
 };
 
+/** Edycja z rejestru: powód, dla którego zmiany nie wolno wysłać do Allegro, albo null. */
+export function editBlocker(c: { legacy: boolean; legacyConsent: boolean; fullAccess: boolean; titleOrStockChanged: boolean }): string | null {
+  if (c.titleOrStockChanged && !c.fullAccess) return 'Tytuł i liczbę sztuk zmienia szefostwo lub administrator. Możesz zmienić cenę.';
+  if (c.legacy && !c.legacyConsent) return 'To stara oferta spoza Wystawiarki — zaznacz zgodę na jej zmianę w Allegro.';
+  return null;
+}
+
 /** Powód, dla którego zatwierdzonej ceny nie wolno wysłać do Allegro, albo null. reload: dane w oknie trzeba wczytać od nowa. */
 export function approvalBlocker(c: ApprovalCheck): { error: string; reload?: true } | null {
   if (c.priceChanged) return { error: 'Cena w Allegro zmieniła się od otwarcia okna. Sprawdź nowe wyliczenie i zatwierdź ponownie.', reload: true };
   if (c.costChanged) return { error: 'Koszt zakupu zmienił się od otwarcia okna. Sprawdź nowe wyliczenie i zatwierdź ponownie.', reload: true };
   if (c.costStale) return { error: `Odczyt ceny Amazon jest starszy niż ${COST_FRESH_HOURS} godzin. Odśwież ceny Amazon i spróbuj ponownie.` };
   if (c.samePrice) return { error: 'Nowa cena jest taka sama jak obecna.' };
-  if (c.legacy && !c.fullAccess) return { error: 'Cenę starej oferty spoza Wystawiarki może zmienić tylko szefostwo lub administrator.' };
   if (c.legacy && !c.legacyConsent) return { error: 'To stara oferta spoza Wystawiarki — zaznacz zgodę na zmianę jej ceny w Allegro.' };
   if (!c.meetsThreshold && !c.fullAccess) return { error: 'Cenę poniżej progu marży może zatwierdzić tylko szefostwo lub administrator.' };
   if (!c.meetsThreshold && !c.acceptBelow) return { error: 'Cena jest poniżej progu marży — potwierdź to zaznaczeniem albo podnieś cenę.' };

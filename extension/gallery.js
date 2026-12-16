@@ -129,9 +129,14 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage && typeof locatio
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if ((message.type === 'wystawiarka-read-product' || message.type === 'mikiseller-read-product') &&
         sender.id === chrome.runtime.id) {
-      reply(readAmazonProduct());
+      withBuyingOptions(readAmazonProduct()).then(reply, () => reply(null));
+      return true;
     }
-    if (message.type === 'wystawiarka-read-agent' && sender.id === chrome.runtime.id) reply(readAgentPage());
+    if (message.type === 'wystawiarka-read-agent' && sender.id === chrome.runtime.id) {
+      const page = readAgentPage();
+      withBuyingOptions(page.product).then(product => reply(page.product ? { ...page, product } : page), () => reply(page));
+      return true;
+    }
   });
 }
 
@@ -173,6 +178,50 @@ function readAgentPage(document = window.document, address = window.location.hre
     });
   }
   return { blocked, signedIn, results: results.slice(0, 100) };
+}
+
+/**
+ * Najtańsza nowa oferta z panelu „Wszystkie opcje zakupu”, licząc cenę razem z dostawą (przy remisie pierwsza na liście).
+ * Oferty bez znanego kosztu dostawy pomijamy, bo zaniżyłyby koszt zakupu. Kwoty w formacie amazon.pl.
+ */
+function bestBuyingOption(document) {
+  const clean = value => String(value ?? '').replace(/[\u200e\u200f]/g, '').replace(/\s+/g, ' ').trim();
+  const amount = text => {
+    const m = clean(text).match(/(\d[\d .]*),(\d{2})(?!\d)/);
+    return m ? Number(m[1].replace(/\D/g, '') + '.' + m[2]) : null;
+  };
+  let best = null;
+  for (const offer of document.querySelectorAll('#aod-offer')) {
+    if (!/^(?:nowe|nowy|new)(?![\p{L}])/iu.test(clean(offer.querySelector('#aod-offer-heading')?.textContent))) continue;
+    const price = amount(offer.querySelector('.a-price .a-offscreen')?.textContent) ?? amount(offer.querySelector('.a-price [aria-hidden="true"]')?.textContent);
+    const delivery = offer.querySelector('[data-csa-c-delivery-price]');
+    const cost = clean(delivery?.getAttribute('data-csa-c-delivery-price')) || clean(delivery?.textContent);
+    const shipping = /darmow|bezpłatn|free/i.test(cost) ? 0 : amount(cost);
+    if (price == null || shipping == null) continue;
+    const total = price + shipping;
+    if (best && total >= best.total) continue;
+    best = { total, deliveryText: clean(delivery.getAttribute('data-csa-c-delivery-time') || delivery.textContent).slice(0, 300) || null };
+  }
+  return best && { priceText: best.total.toFixed(2).replace('.', ',') + ' zł', deliveryText: best.deliveryText, availabilityText: null };
+}
+
+/** Karta amazon.pl bez głównej oferty: otwiera listę „Wszystkie opcje zakupu” i bierze z niej cenę oraz termin dostawy. */
+async function withBuyingOptions(product, document = window.document, waitMs = 8000) {
+  if (!product || product.priceText || !/^https:\/\/www\.amazon\.pl\//.test(product.url)) return product;
+  const button = document.querySelector('#buybox-see-all-buying-choices a, [data-action="show-all-offers-display"] a');
+  if (!button) return product;
+  const end = Date.now() + waitMs;
+  for (let n = 0; Date.now() < end; n++) {
+    const best = bestBuyingOption(document);
+    if (best) return { ...product, ...best };
+    // Klik ponawiamy, dopóki panelu nie ma (skrypty strony mogą się jeszcze wczytywać); samo przejście pod link blokujemy.
+    if (n % 4 === 0 && !document.querySelector('#aod-offer-list, #aod-offer')) {
+      document.defaultView.addEventListener('click', event => event.preventDefault(), { once: true });
+      button.click();
+    }
+    await new Promise(resolve => setTimeout(resolve, Math.min(500, waitMs)));
+  }
+  return product;
 }
 
 function readAmazonProduct(document = window.document, address = window.location.href) {
@@ -328,4 +377,4 @@ function readAmazonProduct(document = window.document, address = window.location
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { readGallery, readAmazonProduct, readAgentPage };
+if (typeof module !== 'undefined') module.exports = { readGallery, readAmazonProduct, readAgentPage, bestBuyingOption, withBuyingOptions };

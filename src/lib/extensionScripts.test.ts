@@ -202,6 +202,49 @@ describe('extension/gallery.js', () => {
   });
 });
 
+describe('extension/gallery.js: „Wszystkie opcje zakupu”', () => {
+  const { bestBuyingOption, withBuyingOptions } = require(path.join(extDir, 'gallery.js'));
+  const offer = (heading: string, price: string, delivery: string | null, time = 'środa, 23 grudnia') => makeMockDocument({
+    '#aod-offer-heading': [makeEl({ tag: 'div', textContent: heading })],
+    '.a-price .a-offscreen': [makeEl({ tag: 'span', textContent: price })],
+    ...(delivery == null ? {} : { '[data-csa-c-delivery-price]': [makeEl({ tag: 'span', attrs: { 'data-csa-c-delivery-price': delivery, 'data-csa-c-delivery-time': time } })] }),
+  }) as unknown as MockElement;
+  const list = (...offers: MockElement[]) => makeMockDocument({ '#aod-offer': offers });
+
+  it('wybiera najtańszą nową ofertę razem z dostawą', () => {
+    expect(bestBuyingOption(list(offer('Nowe', '199,99 zł', 'DARMOWA')))).toEqual({ priceText: '199,99 zł', deliveryText: 'środa, 23 grudnia', availabilityText: null });
+    expect(bestBuyingOption(list(
+      offer('Nowe', '1 180,00 zł', '30,00 zł', 'piątek, 18 grudnia'), offer('Nowe', '1 199,99 zł', 'DARMOWA'),
+      offer('Używane - Jak nowe', '99,00 zł', 'DARMOWA'), offer('Nowe', '50,00 zł', null),
+    ))?.priceText).toBe('1199,99 zł');
+    expect(bestBuyingOption(list(offer('Używane - Dobry', '99,00 zł', 'DARMOWA')))).toBeNull();
+    expect(bestBuyingOption(list())).toBeNull();
+  });
+
+  it('otwiera listę tylko wtedy, gdy karta amazon.pl nie ma ceny', async () => {
+    const page = (offers: MockElement[]) => {
+      const shown: MockElement[] = [];
+      let clicks = 0;
+      const button = { click: () => { clicks++; shown.push(...offers); } };
+      return { clicks: () => clicks, doc: {
+        defaultView: { addEventListener: () => {} },
+        querySelector: (s: string) => (s.includes('buying-choices') ? button : shown[0] ?? null),
+        querySelectorAll: () => shown,
+      } };
+    };
+    const product = { url: 'https://www.amazon.pl/dp/B0ABCDEFGH', priceText: null, availabilityText: 'Obecnie niedostępny' };
+    const a = page([offer('Nowe', '199,99 zł', 'DARMOWA')]);
+    expect(await withBuyingOptions(product, a.doc, 1500)).toMatchObject({ priceText: '199,99 zł', deliveryText: 'środa, 23 grudnia', availabilityText: null });
+    expect(a.clicks()).toBe(1);
+    const b = page([offer('Używane', '9,99 zł', 'DARMOWA')]);
+    expect(await withBuyingOptions(product, b.doc, 50)).toEqual(product);
+    const c = page([offer('Nowe', '9,99 zł', 'DARMOWA')]);
+    const priced = { ...product, priceText: '129,99 zł' };
+    expect(await withBuyingOptions(priced, c.doc, 50)).toBe(priced);
+    expect(c.clicks()).toBe(0);
+  });
+});
+
 describe('extension/gallery.js: readAgentPage', () => {
   const { readAgentPage } = require(path.join(extDir, 'gallery.js'));
   const SEARCH = 'https://www.amazon.pl/s?k=lampki';

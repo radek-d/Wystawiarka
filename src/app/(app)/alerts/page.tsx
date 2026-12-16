@@ -14,7 +14,8 @@ export default async function AlertsPage({ searchParams }: { searchParams: Promi
   const { current } = await getWorkspace();
   if (!current) return <EmptyState title="Brak konta Allegro" />;
   const filter = await searchParams;
-  const all = await loadAlerts(current.id);
+  const all = await loadAlerts(current.id).catch((e) => { console.error(e instanceof Error ? e.message : e); return null; });
+  if (!all) return <EmptyState title="Nie udało się wczytać alertów">Strona spróbuje ponownie sama w ciągu 2 minut.</EmptyState>;
   const rows = filterAlerts(all, filter);
   const unread = all.filter((a) => !a.read).length;
   const counts = new Map<AlertType, number>();

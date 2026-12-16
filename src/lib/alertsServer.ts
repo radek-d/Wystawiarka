@@ -11,39 +11,41 @@ import { syncIsLate } from '@/lib/diagnostics';
 /** Czas wysyłki od tylu godzin wzwyż oznaczamy jako długą dostawę z Amazona. */
 const LONG_HANDLING_HOURS = 72;
 
+type OfferRef = { title: string | null; allegro_offer_id: string; draft_id: string | null };
+/** Wynik funkcji alerts_data w bazie: wszystkie dane do alertów jednym zapytaniem, z regułami RLS. */
+type AlertsData = {
+  drafts: { id: string; title: string | null; status: string; last_error: string | null; allegro_offer_id: string | null; updated_at: string; calculation: unknown }[];
+  deliveries: { draft_id: string; delivery_date: string | null; handling_time: string | null; read_at: string | null; checked_at: string | null; error: string | null }[];
+  ops: { id: string; draft_id: string | null; allegro_offer_id: string; status: string; error: string | null; request: unknown; created_at: string }[];
+  prices: { offer_id: string; price: number | null; price_read_at: string | null; prev_price: number | null; price_changed_at: string | null; checked_at: string | null; error: string | null;
+    sale_gross: number | null; margin_pct: number | null; profit_net: number | null; below_threshold: boolean | null; suggested_price: number | null; delivery_date: string | null;
+    offers: (OfferRef & { status: string | null; price_gross: number | null; handling_time: string | null }) | null }[];
+  proposals: { id: string; offer_id: string; status: string; current_price: number | null; final_price: number | null; error: string | null; decided_at: string | null; created_at: string;
+    offers: OfferRef | null; profiles: { full_name: string | null; email: string | null } | null }[];
+  own: { id: string; draft_id: string; handling_time: string | null; status: string | null }[];
+  manual: (OfferRef & { id: string; status: string | null; price_gross: number | null; price_manual_at: string; price_manual_from: number | null; price_manual_kept_at: string | null; price_manual_kept_cost: number | null })[];
+  /** Pusty dla pracownicy: RLS oddaje stan synchronizacji tylko szefostwu i administratorowi. */
+  sync: { last_sync_at: string | null; last_error: string | null; updated_at: string } | null;
+  reads: { alert_id: string; version: string }[];
+};
+
 /** Alerty konta z danych już zapisanych w bazie (zakres konta pilnuje RLS). */
 export async function loadAlerts(accountId: string): Promise<Alert[]> {
   const sb = await supabaseServer();
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
-  const [{ data: drafts }, { data: deliveries }, { data: ops }, { data: prices }, { data: proposals }, { data: own }, { thresholds, minProfitNet }, { data: sync }, { data: reads }, { data: manual }] = await Promise.all([
-    sb.from('drafts').select('id, title, status, last_error, allegro_offer_id, updated_at, calculation')
-      .eq('allegro_account_id', accountId).order('updated_at', { ascending: false }).limit(1000),
-    sb.from('draft_delivery').select('draft_id, delivery_date, handling_time, read_at, checked_at, error').eq('allegro_account_id', accountId),
-    sb.from('allegro_operations').select('id, draft_id, allegro_offer_id, status, error, request, created_at')
-      .eq('allegro_account_id', accountId).eq('kind', 'set_handling_time').gte('created_at', since).order('created_at', { ascending: false }).limit(300),
-    sb.from('offer_amazon').select('offer_id, price, price_read_at, prev_price, price_changed_at, checked_at, error, sale_gross, margin_pct, profit_net, required_margin_pct, below_threshold, suggested_price, calc_error, delivery_date, offers(title, allegro_offer_id, draft_id, status, price_gross, handling_time)')
-      .eq('allegro_account_id', accountId).limit(2000),
-    sb.from('price_proposals').select('id, offer_id, status, current_price, final_price, error, decided_at, created_at, offers(title, allegro_offer_id, draft_id), profiles:decided_by(full_name, email)')
-      .eq('allegro_account_id', accountId).gte('created_at', since).order('created_at', { ascending: false }).limit(1000),
-    sb.from('offers').select('id, draft_id, handling_time, status').eq('allegro_account_id', accountId).not('draft_id', 'is', null).limit(1000),
-    pricingSettings(),
-    // RLS oddaje stan synchronizacji tylko szefostwu i administratorowi; pracownica nie dostaje tego alertu.
-    sb.from('allegro_sync_state').select('last_sync_at, last_error, updated_at').eq('allegro_account_id', accountId).maybeSingle(),
-    // RLS: tylko własne odczyty.
-    sb.from('alert_reads').select('alert_id, version').eq('allegro_account_id', accountId).order('read_at', { ascending: false }).limit(1000),
-    sb.from('offers').select('id, title, allegro_offer_id, draft_id, status, price_gross, price_manual_at, price_manual_from, price_manual_kept_at, price_manual_kept_cost')
-      .eq('allegro_account_id', accountId).not('price_manual_at', 'is', null).limit(1000),
-  ]);
-  const manualIds = new Set((manual ?? []).map((o) => o.id as string));
+  const [{ data, error }, { thresholds, minProfitNet }] = await Promise.all([sb.rpc('alerts_data', { p_account: accountId }), pricingSettings()]);
+  if (error) throw new Error(`alerts_data: ${error.message}`);
+  const { drafts, deliveries, ops, prices, proposals, own, sync, reads, manual } = data as AlertsData;
+  const manualIds = new Set(manual.map((o) => o.id as string));
   const latest = new Map<string, NonNullable<typeof proposals>[number]>();
-  for (const p of proposals ?? []) if (!latest.has(p.offer_id)) latest.set(p.offer_id, p);
-  const rowByDraft = new Map((own ?? []).map((o) => [o.draft_id as string, o.id as string]));
-  const handlingByDraft = new Map((own ?? []).map((o) => [o.draft_id as string, o.handling_time as string | null]));
+  for (const p of proposals) if (!latest.has(p.offer_id)) latest.set(p.offer_id, p);
+  const rowByDraft = new Map(own.map((o) => [o.draft_id as string, o.id as string]));
+  const handlingByDraft = new Map(own.map((o) => [o.draft_id as string, o.handling_time as string | null]));
   const pendingHandling = (base: { title: string; offerId: string | null; draftId: string | null }, offerRowId: string, from: string, to: string, day: string, at: string): RawAlert => ({
     ...base, id: `handling:${offerRowId}`, type: 'handling_pending', version: `${from}|${to}`, at, handling: { offerRowId, from, to },
     message: `Amazon dostarczy ${deliveryDayLabel(day)}. Czas wysyłki w Allegro: z ${handlingLabel(from)} na ${handlingLabel(to)}. Bez zatwierdzenia nic się nie zmieni.` });
-  const endedDrafts = new Set((own ?? []).filter((o) => o.status === 'ENDED').map((o) => o.draft_id as string));
-  const priced = new Set((prices ?? []).filter((x) => x.margin_pct != null).map((x) => x.offer_id as string));
+  const endedDrafts = new Set(own.filter((o) => o.status === 'ENDED').map((o) => o.draft_id as string));
+  const priced = new Set(prices.filter((x) => x.margin_pct != null).map((x) => x.offer_id as string));
   const low = (price: number, marginPct: number, profitNet: number) => !meetsThreshold(price, { marginPct, profitNet }, thresholds, minProfitNet);
   const suggested = (x: { suggested_price: number | null; sale_gross: number | null }) =>
     x.suggested_price != null && Number(x.suggested_price) !== Number(x.sale_gross) ? Number(x.suggested_price) : undefined;
@@ -51,7 +53,7 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
     const p = latest.get(offerRowId);
     return { offerRowId, proposal: p ? { id: p.id as string, status: p.status as string } : null };
   };
-  const byId = new Map((drafts ?? []).map((d) => [d.id, d]));
+  const byId = new Map(drafts.map((d) => [d.id, d]));
   const title = (id: string | null) => (id && byId.get(id)?.title) || 'Szkic bez tytułu';
   const alerts: RawAlert[] = [];
   if (sync && (sync.last_error || syncIsLate(sync.last_sync_at))) {
@@ -59,7 +61,7 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
       message: `${sync.last_error ?? 'Synchronizacja nie działa zgodnie z harmonogramem'}. Ostatnia udana: ${sync.last_sync_at ? new Date(sync.last_sync_at).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' }) : 'brak'}. Szczegóły w Diagnostyce.` });
   }
 
-  for (const d of drafts ?? []) {
+  for (const d of drafts) {
     const base = { title: d.title || 'Szkic bez tytułu', offerId: d.allegro_offer_id, draftId: d.id, at: d.updated_at };
     if (d.status === 'ERROR') alerts.push({ ...base, id: `err:${d.id}`, type: 'publish_error', version: d.updated_at, message: d.last_error || 'Nieznany błąd' });
     if (d.status === 'DELETED_IN_ALLEGRO') alerts.push({ ...base, id: `del:${d.id}`, type: 'deleted', message: 'Oferty nie ma już w Allegro. Szkic możesz usunąć w zakładce Szkice.' });
@@ -71,7 +73,7 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
         message: `Marża ${calc.result?.marginPct?.toFixed(2) ?? '?'}% — wymagane ${calc.requiredMarginPct ?? '?'}% i min. ${formatPLN(minProfitNet)} zarobku.` });
     }
   }
-  for (const x of deliveries ?? []) {
+  for (const x of deliveries) {
     const d = byId.get(x.draft_id);
     if (!d || d.status === 'DELETED_IN_ALLEGRO' || endedDrafts.has(d.id)) continue;
     const base = { title: title(x.draft_id), offerId: d.allegro_offer_id, draftId: x.draft_id };
@@ -86,7 +88,7 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
         message: `Amazon dostarczy ${deliveryDayLabel(x.delivery_date)} → czas wysyłki w Allegro ${handlingLabel(x.handling_time)}.` });
     }
   }
-  for (const x of prices ?? []) {
+  for (const x of prices) {
     const o = (Array.isArray(x.offers) ? x.offers[0] : x.offers) as { title: string | null; allegro_offer_id: string; draft_id: string | null; status: string | null; price_gross: number | null; handling_time: string | null } | null;
     if (!o || o.status === 'DELETED') continue;
     const base = { title: o.title || o.allegro_offer_id, offerId: o.allegro_offer_id, draftId: o.draft_id };
@@ -144,8 +146,8 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
           + (o.draft_id ? '' : ' Stara oferta spoza Wystawiarki: zmiana wymaga osobnej zgody.') });
     }
   }
-  const priceRow = new Map((prices ?? []).map((x) => [x.offer_id as string, x]));
-  for (const o of manual ?? []) {
+  const priceRow = new Map(prices.map((x) => [x.offer_id as string, x]));
+  for (const o of manual) {
     if (o.status === 'DELETED' || o.status === 'ENDED' || o.price_gross == null) continue;
     const price = Number(o.price_gross);
     const x = priceRow.get(o.id);
@@ -167,23 +169,23 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
         + (better != null ? ` Najniższa cena spełniająca próg: ${formatPLN(better)}.` : '')
         + ' Zostawić cenę z Allegro?' });
   }
-  for (const p of proposals ?? []) {
+  for (const p of proposals) {
     if (p.status !== 'confirmed' || !p.decided_at) continue;
     const o = p.offers as unknown as { title: string | null; allegro_offer_id: string; draft_id: string | null } | null;
     const who = p.profiles as unknown as { full_name: string | null; email: string | null } | null;
     alerts.push({ id: `pp:${p.id}`, type: 'price_changed', title: o?.title || o?.allegro_offer_id || 'Oferta', at: p.decided_at, offerId: o?.allegro_offer_id ?? null, draftId: o?.draft_id ?? null,
       message: `Cena z ${formatPLN(Number(p.current_price))} na ${formatPLN(Number(p.final_price))}, potwierdzone przez Allegro. Decyzja: ${who?.full_name || who?.email || '—'}.` });
   }
-  const offerTitle = new Map((prices ?? []).map((x) => {
+  const offerTitle = new Map(prices.map((x) => {
     const o = (Array.isArray(x.offers) ? x.offers[0] : x.offers) as { title: string | null; allegro_offer_id: string } | null;
     return [o?.allegro_offer_id, o?.title];
   }));
-  for (const o of ops ?? []) {
+  for (const o of ops) {
     const req = o.request as { from?: string | null; delivery?: { handlingTime?: string } } | null;
     const change = `z ${handlingLabel(req?.from)} na ${handlingLabel(req?.delivery?.handlingTime)}`;
     const base = { title: o.draft_id ? title(o.draft_id) : offerTitle.get(o.allegro_offer_id) || o.allegro_offer_id, offerId: o.allegro_offer_id, draftId: o.draft_id, at: o.created_at };
     if (o.status === 'confirmed') alerts.push({ ...base, id: `op:${o.id}`, type: 'handling_changed', message: `Czas wysyłki w Allegro zmieniony ${change} (termin dostawy amazon.pl).` });
     else if (o.status === 'failed') alerts.push({ ...base, id: `op:${o.id}`, type: 'handling_failed', message: `Nie udało się zmienić czasu wysyłki ${change}: ${o.error ?? 'błąd Allegro'}` });
   }
-  return withReads(alerts, reads ?? []);
+  return withReads(alerts, reads);
 }

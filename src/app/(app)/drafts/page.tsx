@@ -31,40 +31,16 @@ export default async function DraftsPage() {
   const sb = await supabaseServer();
   const [{ data: drafts }, chatgpt] = await Promise.all([
     sb.from('drafts')
-      .select('id, status, title, content, category_id, category_name, category_path, category_confirmed, parameters, source_data, price_gross, purchase_gross, calculation, image_set_version, allegro_offer_id, last_error, updated_at, created_at, amazon_url, created_by, profiles!drafts_created_by_fkey(full_name, email)')
+      .select('id, status, title, content, category_id, category_name, category_path, category_confirmed, parameters, source_data, price_gross, purchase_gross, calculation, image_set_version, allegro_offer_id, last_error, updated_at, created_at, amazon_url, created_by, profiles!drafts_created_by_fkey(full_name, email), draft_images(count), image_reviews(image_set_version), draft_delivery(delivery_date, handling_time, read_at, error)')
       .eq('allegro_account_id', current.id)
       .order('updated_at', { ascending: false })
       .limit(200),
     chatgptState(),
   ]);
 
-  const ids = (drafts ?? []).map((d) => d.id);
-  const [{ data: reviews }, { data: images }, { data: deliveries }] = ids.length
-    ? await Promise.all([
-        sb.from('image_reviews').select('draft_id, image_set_version').in('draft_id', ids),
-        sb.from('draft_images').select('draft_id').in('draft_id', ids),
-        sb.from('draft_delivery').select('draft_id, delivery_date, handling_time, read_at, error').in('draft_id', ids),
-      ])
-    : [{ data: [] }, { data: [] }, { data: [] }];
-  const deliveryByDraft = new Map((deliveries ?? []).map((x) => [x.draft_id, x]));
-
-  const imageCountByDraft = new Map<string, number>();
-  for (const img of images ?? []) {
-    imageCountByDraft.set(img.draft_id, (imageCountByDraft.get(img.draft_id) ?? 0) + 1);
-  }
-  const reviewedVersionsByDraft = new Map<string, Set<number>>();
-  for (const rev of reviews ?? []) {
-    let set = reviewedVersionsByDraft.get(rev.draft_id);
-    if (!set) {
-      set = new Set<number>();
-      reviewedVersionsByDraft.set(rev.draft_id, set);
-    }
-    set.add(rev.image_set_version);
-  }
-
   const rows: QueueRow[] = (drafts ?? []).map((d) => {
-    const imageCount = imageCountByDraft.get(d.id) ?? 0;
-    const reviewed = imageCount > 0 && (reviewedVersionsByDraft.get(d.id)?.has(d.image_set_version) ?? false);
+    const imageCount = d.draft_images[0]?.count ?? 0;
+    const reviewed = imageCount > 0 && d.image_reviews.some((r) => r.image_set_version === d.image_set_version);
     const calc = d.calculation as Calc;
     const params = Array.isArray(d.parameters) ? (d.parameters as ParamValue[]) : [];
     const ean = extractEanFromParams(params);
@@ -119,7 +95,7 @@ export default async function DraftsPage() {
       amazonGallery: extractGallery(d.source_data),
       autoQueue: parseAutoQueue(d.source_data),
       mine: d.created_by === session.userId,
-      delivery: deliveryByDraft.get(d.id) ?? null,
+      delivery: d.draft_delivery as unknown as QueueRow['delivery'],
       // To samo co polityka drafts_delete w bazie; tu tylko do pokazania przycisku.
       // Szkic z ofertą: serwer usunie go dopiero, gdy Allegro potwierdzi, że oferty już nie ma.
       canDelete: (!!session.fullAccess || d.created_by === session.userId) && !['APPROVED', 'CREATING', 'UNCERTAIN', 'PENDING_PUBLISH'].includes(d.status),

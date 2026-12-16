@@ -20,8 +20,8 @@ export default async function OffersPage({ searchParams }: { searchParams: Promi
   const { current, session } = await getWorkspace();
   if (!current) return <EmptyState title="Brak konta Allegro" />;
   const filter = await searchParams;
-  const soldAt = await soldReadAt(current.id);
-  const offers = await loadOffers(current.id, filter);
+  // Przy pierwszym w historii odczycie sprzedaży konta liczby sztuk widać od następnego wejścia.
+  const [soldAt, offers] = await Promise.all([soldReadAt(current.id), loadOffers(current.id, filter)]);
   const rows = filterOffers(offers, filter);
   const web = current.environment === 'sandbox' ? 'https://allegro.pl.allegrosandbox.pl' : 'https://allegro.pl';
 

@@ -21,6 +21,7 @@ function loadWorker() {
   const addTab = (url: string, windowId: number) => { const t = { id: next++, windowId, url }; tabs.set(t.id, t); return t; };
   const event = { addListener: () => {} };
   const fetch = vi.fn();
+  const sendMessage = vi.fn<(...a: unknown[]) => Promise<unknown>>(async () => ({ title: 'Lampka', bullets: ['x'] }));
   const chrome = {
     runtime: { id: 'ext', onMessage: { addListener: (h: (typeof handlers)[number]) => handlers.push(h) } },
     action: { onClicked: event }, downloads: { onChanged: event }, extension: { isAllowedIncognitoAccess: async () => true },
@@ -35,7 +36,7 @@ function loadWorker() {
       create: async (o: { url: string; windowId?: number }) => { opened.push(o); return addTab(o.url, o.windowId ?? 1); },
       query: async (q: { windowId: number }) => [...tabs.values()].filter((t) => t.windowId === q.windowId),
       remove: async (id: number) => { const t = tabs.get(id); tabs.delete(id); if (t && ![...tabs.values()].some((x) => x.windowId === t.windowId)) windows.delete(t.windowId); },
-      sendMessage: async () => ({ title: 'Lampka', bullets: ['x'] }),
+      sendMessage,
     },
   };
   const ctx = vm.createContext({ chrome, URL, fetch, AbortSignal, setTimeout, clearTimeout, importScripts: (f: string) => vm.runInContext(code(f), ctx) });
@@ -46,7 +47,7 @@ function loadWorker() {
     await vi.advanceTimersByTimeAsync(2000);
     return answer;
   };
-  return { read, handlers, fetch, opened, created, tabs, windows };
+  return { read, handlers, fetch, sendMessage, opened, created, tabs, windows };
 }
 
 it('podaje linki Amazon tylko stronom Allegro i tylko dla numerów ofert', async () => {
@@ -65,6 +66,27 @@ it('podaje linki Amazon tylko stronom Allegro i tylko dla numerów ofert', async
   expect(await ask(['18044190725'], 'https://allegro.pl.example.com/')).toBe('brak odpowiedzi');
   expect(await ask(['1&x=2'])).toBe('brak odpowiedzi');
   expect(w.fetch).toHaveBeenCalledTimes(2);
+});
+
+it('„Do koszyka” otwiera kartę produktu w oknie zamówień i prosi o kliknięcie tylko do pierwszej odpowiedzi', async () => {
+  const w = loadWorker();
+  const click = async (url: string, from = 'https://salescenter.allegro.com/orders') => {
+    let answer: unknown;
+    for (const h of w.handlers) h({ type: 'wystawiarka-to-cart', url }, { id: 'ext', frameId: 0, url: from, tab: { windowId: 7 } }, (r) => { answer = r; });
+    await vi.advanceTimersByTimeAsync(20_000);
+    return answer;
+  };
+  w.sendMessage.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('karta się wczytuje')).mockResolvedValueOnce({ ok: true });
+  expect(await click(URL_OK)).toEqual({ ok: true });
+  expect(w.opened).toEqual([{ url: URL_OK, windowId: 7, active: true }]);
+  expect(w.sendMessage).toHaveBeenCalledTimes(3);
+  expect(w.sendMessage.mock.calls[2][1]).toEqual({ type: 'wystawiarka-add-to-cart', asin: 'B0TEST0001', last: false });
+  w.sendMessage.mockResolvedValue(null);
+  expect(await click(URL_OK)).toEqual({ error: 'Amazon nie wczytał karty produktu.' });
+  expect(w.sendMessage.mock.lastCall?.[1]).toMatchObject({ last: true });
+  expect(await click('https://example.com/dp/B0TEST0001')).toEqual({ error: 'Nieprawidłowy link Amazon.' });
+  expect(await click(URL_OK, 'https://example.com/')).toBeUndefined();
+  expect(w.opened).toHaveLength(2);
 });
 
 it('seria odczytów korzysta z jednego zminimalizowanego okna, które zamyka się po bezczynności', async () => {

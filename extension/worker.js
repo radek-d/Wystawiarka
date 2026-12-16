@@ -30,7 +30,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 // ---------- Linki Amazon przy zamówieniach Allegro ----------
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (message.type !== 'wystawiarka-offer-links' || sender.id !== chrome.runtime.id || !/^https:\/\/(?:salescenter\.allegro\.com|allegro\.pl)\//.test(sender.url || '') ||
+  if (sender.id !== chrome.runtime.id || !/^https:\/\/(?:salescenter\.allegro\.com|allegro\.pl)\//.test(sender.url || '')) return
+  if (message.type === 'wystawiarka-to-cart') {
+    addToCart(message.url, sender.tab?.windowId).then(reply, error => reply({ error: error.message }))
+    return true
+  }
+  if (message.type !== 'wystawiarka-offer-links' ||
       !Array.isArray(message.ids) || !message.ids.every(id => /^\d{8,14}$/.test(id))) return
   offerLinks(message.ids).then(reply, () => reply(null))
   return true
@@ -41,6 +46,20 @@ async function offerLinks(ids) {
   const response = await fetch('https://wystawiarka.vercel.app/api/extension/amazon-links?ids=' + ids.join(','), { credentials: 'include', signal: AbortSignal.timeout(20000) })
   if (response.status === 401) return { loggedOut: true }
   return response.ok ? response.json() : null
+}
+
+/** Otwiera kartę produktu na wierzchu i prosi ją o kliknięcie „Dodaj do koszyka”. Karta zostaje otwarta, żeby było widać wynik. */
+async function addToCart(raw, windowId) {
+  const item = amazonLinks.product(raw)
+  if (!item) throw Error('Nieprawidłowy link Amazon.')
+  const tab = await chrome.tabs.create({ url: item.url, windowId, active: true })
+  const tries = 30
+  for (let n = 1; n <= tries; n++) {
+    await new Promise(resolve => setTimeout(resolve, 500))
+    const answer = await chrome.tabs.sendMessage(tab.id, { type: 'wystawiarka-add-to-cart', asin: item.asin, last: n === tries }, { frameId: 0 }).catch(() => null)
+    if (answer) return answer
+  }
+  throw Error('Amazon nie wczytał karty produktu.')
 }
 
 // ---------- Okna w tle ----------

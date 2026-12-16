@@ -15,20 +15,42 @@ else {
   let timer
 
   function label(id) {
+    const box = document.createElement('span')
+    box.dataset.wystawiarka = `${id}|${loggedOut}`
+    const url = links.get(id)
+    const style = 'display:inline-block;margin:2px 0 2px 6px;padding:1px 8px;border:0;border-radius:999px;color:#111;font:600 12px/18px sans-serif;text-decoration:none;white-space:nowrap;cursor:pointer;background:'
     const a = document.createElement('a')
-    a.dataset.wystawiarka = `${id}|${loggedOut}`
     a.target = '_blank'
     a.rel = 'noreferrer'
-    a.href = links.get(id) ?? 'https://wystawiarka.vercel.app/login'
-    a.textContent = links.get(id) ? 'Amazon ↗' : 'Link Amazon: zaloguj się do Wystawiarki'
-    a.style.cssText = 'display:inline-block;margin:2px 6px;padding:1px 8px;border-radius:999px;background:#ffd814;color:#111;font:600 12px/18px sans-serif;text-decoration:none;white-space:nowrap'
-    return a
+    a.href = url ?? 'https://wystawiarka.vercel.app/login'
+    a.textContent = url ? 'Amazon ↗' : 'Link Amazon: zaloguj się do Wystawiarki'
+    a.style.cssText = style + '#ffd814'
+    box.append(a)
+    if (url) {
+      const cart = document.createElement('button')
+      cart.type = 'button'
+      cart.textContent = 'Do koszyka'
+      cart.title = 'Otwiera produkt na Amazonie i dodaje 1 sztukę do koszyka'
+      cart.style.cssText = style + '#ffa41c'
+      cart.addEventListener('click', async event => {
+        event.preventDefault()
+        event.stopPropagation()
+        cart.disabled = true
+        cart.textContent = 'Dodaję…'
+        const answer = await chrome.runtime.sendMessage({ type: 'wystawiarka-to-cart', url }).catch(() => null)
+        cart.disabled = false
+        cart.textContent = answer?.ok ? 'Kliknięto „Dodaj” ✓' : 'Nie dodano, spróbuj ponownie'
+        cart.title = answer?.ok ? 'Kolejne kliknięcie doda następną sztukę' : answer?.error ?? 'Odśwież stronę (F5): wtyczka mogła zostać przeładowana'
+      })
+      box.append(cart)
+    }
+    return box
   }
 
   async function scan() {
     if (busy) return
     const offers = []
-    for (const a of document.querySelectorAll('a[href]:not([data-wystawiarka])')) {
+    for (const a of document.querySelectorAll('a[href]')) {
       // Link bez tekstu to zdjęcie tej samej oferty.
       const id = a.textContent.trim() && allegroOfferId(a.href)
       if (id) offers.push([a, id])

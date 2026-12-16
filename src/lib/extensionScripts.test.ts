@@ -443,3 +443,13 @@ it('allegroOfferId czyta numer oferty tylko z linku do oferty', () => {
   expect(id('https://allegro.pl/produkt/mis-abc?offerId=18044190725')).toBe('18044190725');
   for (const other of ['https://salescenter.allegro.com/orders/18044190725', 'tel:48600700800', 'https://allegro.pl/oferta/mis-20']) expect(id(other)).toBeNull();
 });
+
+it('cartButton wskazuje koszyk tylko dla produktu z Wystawiarki', () => {
+  const cartButton = require(path.join(extDir, 'amazon-cart.js')) as (doc: unknown, asin: string) => { button?: unknown; error?: string } | null;
+  const button = makeEl({ tag: 'input' });
+  const page = (asin: string, ...buttons: MockElement[]) => makeMockDocument({ 'input#ASIN': [makeEl({ tag: 'input', value: asin })], '#add-to-cart-button': buttons });
+  expect(cartButton(page('B0BBN8VCXT', button), 'B0BBN8VCXT')).toEqual({ button });
+  expect(cartButton(page('B0BBN8VCXT'), 'B0BBN8VCXT')).toBeNull();
+  expect(cartButton(page('B0INNYWAR1', button), 'B0BBN8VCXT')?.error).toMatch(/inny wariant/);
+  expect(cartButton(makeMockDocument({ '#add-to-cart-button': [button] }), 'B0BBN8VCXT')).toBeNull();
+});

@@ -114,24 +114,26 @@ export async function approveResume(s: Session, i: ResumeInput): Promise<string 
       after = await read(row);
     }
     if (!applied()) return await finish('uncertain', 'Allegro nie pokazuje jeszcze nowych danych, więc oferta nie została wznowiona. Spróbuj ponownie za chwilę.');
+    // Zapis od razu: cena i czas wysyłki są już w Allegro, nawet gdy samo wznowienie się przeciągnie. Zatwierdzona cena nie jest ceną ustawioną poza Wystawiarką.
+    await admin.from('offers').update({ price_gross: i.price, handling_time: handlingTo, handling_read_at: stamp(), price_manual_at: null, price_manual_from: null, updated_at: stamp() }).eq('id', row.id);
 
     const command = `/sale/offer-publication-commands/${randomUUID()}`;
     await allegro(row.allegro_account_id, command, {
       method: 'PUT', body: { offerCriteria: [{ type: 'CONTAINS_OFFERS', offers: [{ id: row.allegro_offer_id }] }], publication: { action: 'ACTIVATE' } },
     });
     let status = after.status;
-    for (let n = 0; n < 8 && status !== 'ACTIVE'; n++) {
+    // Allegro aktywuje ofertę zwykle po 10–20 s (pomiar z 16.12.2026).
+    for (let n = 0; n < 30 && status !== 'ACTIVE'; n++) {
       await sleep(1000);
       const { data } = await allegro<{ tasks: { result?: string; message?: string }[] }>(row.allegro_account_id, `${command}/tasks`);
       if (data.tasks?.[0]?.result === 'FAIL') return await finish('failed', `Allegro nie wznowiło oferty: ${data.tasks[0].message || 'bez podania przyczyny'}`);
-      if (data.tasks?.[0]?.result === 'SUCCESS') status = (await read(row)).status;
+      status = (await read(row)).status;
     }
-    if (status !== 'ACTIVE') return await finish('uncertain', 'Allegro przyjęło wznowienie, ale jeszcze go nie potwierdziło. Sprawdź ofertę za chwilę.');
+    if (status !== 'ACTIVE') return await finish('uncertain', 'Allegro przyjęło wznowienie, ale jeszcze go nie potwierdziło. Nie wznawiaj ponownie: alert zniknie sam po najbliższej synchronizacji (do ok. 30 minut).');
     await finish('confirmed', null);
-    // Wznowiona oferta wraca do rejestru; zatwierdzona cena nie jest już ceną ustawioną poza Wystawiarką.
+    // Wznowiona oferta wraca do rejestru.
     await admin.from('offers').update({
-      status, price_gross: i.price, handling_time: handlingTo, handling_read_at: stamp(), price_manual_at: null, price_manual_from: null,
-      archived_at: null, archived_by: null, archive_reason: null, archive_snapshot: null, updated_at: stamp(),
+      status, archived_at: null, archived_by: null, archive_reason: null, archive_snapshot: null, updated_at: stamp(),
     }).eq('id', row.id);
     await recalcOffer(row.id).catch(() => undefined);
     return null;

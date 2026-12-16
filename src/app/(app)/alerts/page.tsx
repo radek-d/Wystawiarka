@@ -25,7 +25,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Promi
     <div className="space-y-6">
       <div>
         <h1 className="text-4xl font-bold tracking-tight">Alerty — {current.name}</h1>
-        <p className="mt-1 text-muted-foreground">Marża i propozycje cen do zatwierdzenia, błędy publikacji, dostawy z amazon.pl i zmiany w Allegro (ostatnie 30 dni). Stan przeczytania jest osobny dla każdej osoby.</p>
+        <p className="mt-1 text-muted-foreground">Ceny i czas wysyłki do zatwierdzenia, błędy publikacji, dostawy z amazon.pl i zmiany w Allegro (ostatnie 30 dni). Stan przeczytania jest osobny dla każdej osoby.</p>
       </div>
       <section className="overflow-hidden rounded-2xl border bg-card shadow-xs">
         <form key={`${filter.state ?? ''}|${filter.type ?? ''}|${filter.sort ?? ''}`} className="flex flex-wrap items-center gap-2 p-5">

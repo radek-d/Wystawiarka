@@ -54,6 +54,10 @@ export function handlingTimeFor(deliveryDate: string, readAt: string): string {
   return `PT${hours}H`;
 }
 
+/** Czas wysyłki starej oferty z ostatniego udanego odczytu (wiersz offer_amazon). Po nieudanym odczycie termin jest niepewny, więc null. */
+export const legacyHandling = (x: { delivery_date: string | null; price_read_at: string | null; error: string | null }) =>
+  x.error || !x.delivery_date || !x.price_read_at ? null : handlingTimeFor(x.delivery_date, x.price_read_at);
+
 /** „1 dzień”, „2 dni”… z czasu wysyłki Allegro (PT24H…). */
 export function handlingLabel(h: string | null | undefined): string {
   const hours = Number(h?.match(/^PT(\d+)H$/)?.[1] ?? NaN);

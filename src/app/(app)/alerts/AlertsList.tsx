@@ -5,12 +5,39 @@ import { useState } from 'react';
 import { CheckCheck, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ALERT_TYPES, type Alert } from '@/lib/alerts';
-import { Pill } from '@/components/common';
+import { handlingLabel } from '@/lib/amazonDelivery';
+import { formatPLN } from '@/lib/pricingCalculator';
+import { ConfirmDialog, Pill } from '@/components/common';
 import { KeepPriceButton, PriceButton, RejectButton } from '@/components/PriceChange';
+import { ResumeButton } from '@/components/ResumeOffer';
 import { Button } from '@/components/ui/button';
 import { ALERTS_CHANGED } from '@/components/useUnreadAlerts';
 import { cn } from '@/lib/utils';
-import { markAlerts } from './actions';
+import { approveHandling, markAlerts } from './actions';
+
+/** Zatwierdzenie czasu wysyłki jednej oferty: pokazuje ofertę i zmianę, dopiero potem wysyła do Allegro. */
+function HandlingButton({ alert, handling }: { alert: Alert; handling: NonNullable<Alert['handling']> }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const change = `${handlingLabel(handling.from)} → ${handlingLabel(handling.to)}`;
+  return (
+    <>
+      <Button size="sm" onClick={() => setOpen(true)}>Zatwierdź: {handlingLabel(handling.to)}</Button>
+      <ConfirmDialog open={open} onOpenChange={setOpen} title="Zmienić czas wysyłki w Allegro?" description={`${alert.title} · AL ${alert.offerId}`} confirmLabel="Zatwierdź i wyślij do Allegro"
+        onConfirm={async () => {
+          const err = await approveHandling(handling);
+          router.refresh();
+          if (err) return err;
+          toast.success(`Allegro przyjęło czas wysyłki: ${handlingLabel(handling.to)}`);
+          window.dispatchEvent(new Event(ALERTS_CHANGED));
+          return null;
+        }}>
+        <p>Czas wysyłki: <b>{change}</b></p>
+        {!alert.draftId && <p className="text-warn">To stara oferta spoza Wystawiarki. Zatwierdzając, zgadzasz się na jej zmianę w Allegro.</p>}
+      </ConfirmDialog>
+    </>
+  );
+}
 
 /** Wiersze alertów z zaznaczaniem. Oznaczenie jako przeczytane zmienia tylko stan odczytu tej osoby, nie ofertę ani propozycję ceny. */
 export function AlertsList({ rows, accountId, web }: { rows: Alert[]; accountId: string; web: string }) {
@@ -72,7 +99,9 @@ export function AlertsList({ rows, accountId, web }: { rows: Alert[]; accountId:
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {a.price?.keep != null && <KeepPriceButton offerId={a.price.offerRowId} price={a.price.keep} />}
-                {a.price && <PriceButton offerId={a.price.offerRowId} label="Sprawdź i zmień cenę" variant={a.price.keep != null ? 'outline' : 'default'} />}
+                {a.resume && <ResumeButton offerId={a.resume} />}
+                {a.handling && <HandlingButton alert={a} handling={a.handling} />}
+                {a.price && <PriceButton offerId={a.price.offerRowId} initialPrice={a.price.suggested} label={a.price.suggested != null ? `Zmień na ${formatPLN(a.price.suggested)}` : 'Sprawdź i zmień cenę'} variant={a.price.keep != null ? 'outline' : 'default'} />}
                 {a.price?.proposal?.status === 'open' && <RejectButton proposalId={a.price.proposal.id} title={a.title} />}
                 {a.draftId && <Link href={`/lister?draft=${a.draftId}`} className="text-sm underline">Otwórz szkic</Link>}
                 {!a.read && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void mark([a], true)}>Przeczytane</Button>}

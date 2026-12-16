@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { getWorkspace } from '@/lib/accounts';
 import { formatPLN } from '@/lib/pricingCalculator';
 import { safeHttpsUrl } from '@/lib/safeUrl';
+import { offerSearch } from '@/lib/offerSearch';
 import { supabaseServer } from '@/lib/supabase';
 import { EmptyState, NoAccess, Pill } from '@/components/common';
 import { OFFER_STATUS } from '@/components/OffersTable';
@@ -28,11 +29,11 @@ export default async function ArchivePage({ searchParams }: { searchParams: Prom
   if (!current) return <EmptyState title="Brak konta Allegro" />;
   const f = await searchParams;
   const [from, to] = [day(f.from), day(f.to)];
-  const q = f.q?.trim().slice(0, 120).replace(/[%_,()*"\\]/g, ' ').trim() ?? '';
+  const q = offerSearch(f.q);
   let query = (await supabaseServer()).from('offers')
     .select('id, allegro_offer_id, title, status, price_gross, amazon_url, product_id, archived_at, archive_reason, profiles:archived_by(full_name, email)', { count: 'exact' })
     .eq('allegro_account_id', current.id).not('archived_at', 'is', null).order('archived_at', { ascending: false }).limit(LIMIT);
-  if (q) query = query.or(`title.ilike.%${q}%,allegro_offer_id.eq.${q.replace(/\D/g, '') || '0'}`);
+  if (q) query = query.or(q);
   if (from) query = query.gte('archived_at', warsawDay(from));
   if (to) query = query.lt('archived_at', warsawDay(to, 1));
   const { data: rows, count, error } = await query;

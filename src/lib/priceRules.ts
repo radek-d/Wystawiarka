@@ -27,8 +27,20 @@ export type ManualPrice = { price_manual_at: string | null; price_manual_from: n
 export function asksAboutManualPrice(m: ManualPrice, cost: number | string | null, below: boolean): boolean {
   if (!m.price_manual_at) return false;
   if (m.price_manual_kept_at) return below && cost != null && !same(m.price_manual_kept_cost, cost);
-  // Stara oferta bez zauważonej zmiany ceny: pytamy dopiero, gdy marża jest za niska.
-  return below || m.price_manual_from != null;
+  // Stara oferta z kosztem z Amazona: pytamy o cenę raz, także przy dobrej marży (decyzja Tomka 16.12.2026).
+  return below || m.price_manual_from != null || cost != null;
+}
+
+/** Cena oferty, gdy produkt jest niedostępny na amazon.pl (decyzja Tomka 16.12.2026): oferta zostaje, ale nikt jej nie kupi po starej cenie. */
+export const UNAVAILABLE_PRICE = 4999.99;
+/** Wpis w offer_amazon.error przy potwierdzonej niedostępności; każdy inny błąd to tylko nieudany odczyt. */
+export const UNAVAILABLE = 'Produkt niedostępny na amazon.pl';
+export const isUnavailable = (availabilityText: string | null | undefined) => /(obecnie|aktualnie) niedostępn|currently unavailable/i.test(availabilityText ?? '');
+
+/** Cena po powrocie produktu na Amazon: ta sprzed blokady, a gdy przy nowym koszcie jest za niska, najniższa dobra. */
+export function priceAfterReturn(before: number | null, suggested: number | null): number | null {
+  if (before == null || before >= UNAVAILABLE_PRICE) return suggested;
+  return Math.max(before, suggested ?? 0);
 }
 
 /** Koszt zakupu z odczytu starszego niż tyle godzin nie jest podstawą do zmiany ceny. */
@@ -40,10 +52,25 @@ export type ApprovalCheck = {
   costStale: boolean; costChanged: boolean; priceChanged: boolean; samePrice: boolean;
 };
 
+/** Powód, dla którego zakończonej oferty nie wolno wznowić z zatwierdzonymi danymi, albo null. */
+export function resumeBlocker(c: Omit<ApprovalCheck, 'samePrice'> & { handlingChanged: boolean }): string | null {
+  if (!c.fullAccess) return 'Ofertę może wznowić szefostwo lub administrator.';
+  if (c.handlingChanged) return 'Termin dostawy na Amazonie zmienił się od otwarcia okna. Otwórz je ponownie.';
+  return approvalBlocker({ ...c, samePrice: false })?.error ?? null;
+}
+
 /** Edycja z rejestru: powód, dla którego zmiany nie wolno wysłać do Allegro, albo null. */
 export function editBlocker(c: { legacy: boolean; legacyConsent: boolean; fullAccess: boolean; titleOrStockChanged: boolean }): string | null {
   if (c.titleOrStockChanged && !c.fullAccess) return 'Tytuł i liczbę sztuk zmienia szefostwo lub administrator. Możesz zmienić cenę.';
   if (c.legacy && !c.legacyConsent) return 'To stara oferta spoza Wystawiarki — zaznacz zgodę na jej zmianę w Allegro.';
+  return null;
+}
+
+/** Powód, dla którego zatwierdzonego czasu wysyłki (z `from` na `to`) nie wolno wysłać do Allegro, albo null. */
+export function handlingBlocker(c: { from: string; to: string; current: string | null; wanted: string | null; readAt: string | null }): string | null {
+  if (costIsStale(c.readAt)) return `Odczyt dostawy z Amazona jest starszy niż ${COST_FRESH_HOURS} godzin. Odśwież ceny i dostawy Amazon i spróbuj ponownie.`;
+  if (c.wanted !== c.to) return 'Termin dostawy na Amazonie zmienił się w międzyczasie. Odśwież stronę i sprawdź nową propozycję.';
+  if (c.current !== c.from) return 'Czas wysyłki w Allegro zmienił się w międzyczasie. Odśwież stronę i sprawdź nową propozycję.';
   return null;
 }
 

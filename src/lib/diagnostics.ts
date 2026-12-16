@@ -4,6 +4,7 @@ export const MODULES: Record<string, { label: string; nextStep: string }> = {
   allegro_publish: { label: 'Publikacja w Allegro', nextStep: 'Otwórz szkic, popraw wskazane pole i zatwierdź go ponownie.' },
   allegro_sync: { label: 'Synchronizacja Allegro', nextStep: 'Sprawdź połączenie konta i wznów synchronizację.' },
   allegro_handling_time: { label: 'Czas wysyłki', nextStep: 'Otwórz szkic i sprawdź termin dostawy. Kolejny odczyt z Amazona ponowi zmianę.' },
+  allegro_resume: { label: 'Wznowienie oferty', nextStep: 'Sprawdź stan oferty w Allegro. Jeśli nadal jest zakończona, otwórz Alerty i wybierz „Wznów ofertę”.' },
   allegro_price: { label: 'Zmiana ceny', nextStep: 'Otwórz Alerty i wybierz „Sprawdź i zmień cenę”, żeby odczytać stan z Allegro.' },
 };
 export const moduleInfo = (m: string) => MODULES[m] ?? { label: m, nextStep: 'Skopiuj raport i przekaż go osobie, która rozwija aplikację.' };

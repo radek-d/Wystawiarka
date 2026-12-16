@@ -166,6 +166,7 @@ describe('extension/gallery.js', () => {
       '#landingImage': [hero],
       'input#ASIN': [makeEl({ tag: 'input', id: 'ASIN', value: 'B0ABCDEFGH' })],
       '[data-csa-c-delivery-time]': [makeEl({ tag: 'span', attrs: { 'data-csa-c-delivery-time': 'piątek, 13 grudnia' } })],
+      '#availability': [makeEl({ tag: 'div', id: 'availability', textContent: '  Obecnie niedostępny. ' })],
       script: [makeEl({ tag: 'script', textContent: 'var data = { "dimensionValuesDisplayData" : {"B0ABCDEFGH":["Niebieski"],"B0ZZZZZZZ1":["Czarny"],"B0ZZZZZZZ2":["Czerwony","XL"]}, "other": 1 };' })],
     });
 
@@ -185,6 +186,7 @@ describe('extension/gallery.js', () => {
     expect(result.description).toContain('Moc 600 W');
     expect(result.description).toContain('Kolor: Niebieski');
     expect(result.deliveryText).toBe('piątek, 13 grudnia');
+    expect(result.availabilityText).toBe('Obecnie niedostępny.');
     expect(result.variants).toEqual([{ asin: 'B0ZZZZZZZ1', label: 'Czarny' }, { asin: 'B0ZZZZZZZ2', label: 'Czerwony / XL' }]);
 
     const parsed = ExtensionAmazonPayloadSchema.safeParse(result);

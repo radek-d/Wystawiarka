@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { normalizeAmazonUrl } from '@/lib/amazonSource';
+import { offerSearch } from '@/lib/offerSearch';
 import { HttpError, requireSession, supabaseAdmin, type Session } from '@/lib/supabase';
 
 export type ActionResult = { ok: true } | { ok: false; error: string };
@@ -85,11 +86,11 @@ export type LinkCandidate = { id: string; allegroOfferId: string; title: string;
 export async function findOffersToLink(q: string): Promise<{ ok: true; offers: LinkCandidate[] } | { ok: false; error: string }> {
   try {
     const s = await requireSession();
-    const text = q.trim().slice(0, 120).replace(/[%_,()*"\\]/g, ' ').trim();
-    if (text.length < 3) return { ok: false, error: 'Wpisz co najmniej 3 znaki nazwy lub numer oferty' };
+    const search = offerSearch(q);
+    if (!search || q.trim().length < 3) return { ok: false, error: 'Wpisz co najmniej 3 znaki nazwy lub numer oferty' };
     const { data } = await supabaseAdmin().from('offers').select('id, allegro_offer_id, title, allegro_account_id, status, price_gross')
       .in('allegro_account_id', s.accountIds).is('product_id', null).neq('status', 'DELETED')
-      .or(`title.ilike.%${text}%,allegro_offer_id.eq.${text.replace(/\D/g, '') || '0'}`).limit(20);
+      .or(search).limit(20);
     return {
       ok: true,
       offers: (data ?? []).map((o) => ({

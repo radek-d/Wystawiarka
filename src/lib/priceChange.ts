@@ -4,7 +4,7 @@ import 'server-only';
 import { allegro, AllegroError, commissionPreview } from '@/lib/allegroClient';
 import { logDiagnostic } from '@/lib/diagnosticsServer';
 import { recalcOffer } from '@/lib/offerAmazonSync';
-import { approvalBlocker, costIsStale } from '@/lib/priceRules';
+import { approvalBlocker, costIsStale, UNAVAILABLE_PRICE } from '@/lib/priceRules';
 import { calculate, meetsThreshold, requiredMargin } from '@/lib/pricingCalculator';
 import { pricingSettings, suggestPrice99 } from '@/lib/pricingServer';
 import { HttpError, supabaseAdmin, type Session } from '@/lib/supabase';
@@ -30,7 +30,7 @@ const differs = (a: number, b: number) => Math.abs(a - b) >= 0.005;
 const accountName = (s: Session, id: string) => s.accounts.find((a) => a.id === id)?.name ?? '—';
 const path = (r: Row) => `/sale/product-offers/${encodeURIComponent(r.allegro_offer_id)}`;
 
-async function loadRow(s: Session, id: string): Promise<Row> {
+export async function loadRow(s: Session, id: string): Promise<Row> {
   const { data } = await supabaseAdmin().from('offers').select(ROW).eq('id', id).maybeSingle();
   if (!data || !s.accountIds.includes(data.allegro_account_id)) throw new HttpError(404, 'Nie znaleziono oferty');
   return data;
@@ -46,7 +46,7 @@ async function livePrice(r: Row): Promise<number> {
 }
 
 /** Koszt zakupu: ostatni odczyt z amazon.pl, a bez niego koszt ze szkicu Wystawiarki. */
-async function cost(r: Row): Promise<{ gross: number | null; readAt: string | null; stale: boolean }> {
+export async function cost(r: Row): Promise<{ gross: number | null; readAt: string | null; stale: boolean }> {
   const admin = supabaseAdmin();
   const [{ data: a }, { data: d }] = await Promise.all([
     admin.from('offer_amazon').select('price, price_read_at').eq('offer_id', r.id).maybeSingle(),
@@ -57,7 +57,7 @@ async function cost(r: Row): Promise<{ gross: number | null; readAt: string | nu
   return { gross: d?.purchase_gross != null ? Number(d.purchase_gross) : null, readAt: d?.purchase_read_at ?? null, stale: !!r.amazon_url && costIsStale(d?.purchase_read_at ?? null) };
 }
 
-async function quote(r: Row, price: number, purchaseGross: number): Promise<PriceQuote> {
+export async function quote(r: Row, price: number, purchaseGross: number): Promise<PriceQuote> {
   if (!r.category_id) throw new HttpError(409, `Oferta ${r.allegro_offer_id} nie ma kategorii — nie da się policzyć marży`);
   const { thresholds, deliveryFeeGross, minProfitNet } = await pricingSettings();
   const commissionGross = await commissionPreview(r.allegro_account_id, r.category_id, price);
@@ -132,7 +132,9 @@ export async function approvePrice(s: Session, i: ApproveInput): Promise<Approve
     if (c.gross == null) return { ok: false, error: `Brak kosztu zakupu oferty ${r.allegro_offer_id}` };
     const q = await quote(r, i.price, c.gross);
     const blocked = approvalBlocker({
-      legacy: !r.draft_id, legacyConsent: i.legacyConsent, fullAccess: s.fullAccess, meetsThreshold: q.meetsThreshold, acceptBelow: i.acceptBelow, costStale: c.stale,
+      legacy: !r.draft_id, legacyConsent: i.legacyConsent, fullAccess: s.fullAccess, meetsThreshold: q.meetsThreshold, acceptBelow: i.acceptBelow,
+      // Niedostępnego produktu nie da się odczytać na nowo, więc podniesienie ceny do blokady nie wymaga świeżego kosztu.
+      costStale: c.stale && differs(i.price, UNAVAILABLE_PRICE),
       costChanged: differs(c.gross, i.items[n].purchaseGross), priceChanged: differs(current, i.items[n].currentPrice), samePrice: !differs(current, i.price),
     });
     if (blocked) return { ok: false, ...blocked, error: `${accountName(s, r.allegro_account_id)}: ${blocked.error}` };

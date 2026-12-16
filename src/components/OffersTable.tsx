@@ -86,7 +86,7 @@ export function OffersTable({ rows, web, soldKnown = true, remove, edit }: { row
                 <td className="px-3 py-3 whitespace-nowrap">{o.handlingTime ? handlingLabel(o.handlingTime) : '—'}</td>
                 <td className="px-3 py-3 whitespace-nowrap" title={o.purchaseReadAt ? `Odczyt amazon.pl: ${new Date(o.purchaseReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}` : undefined}>
                   {o.purchaseGross != null ? formatPLN(o.purchaseGross) : '—'}
-                  {o.amazonUrl && o.status !== 'DELETED' && o.status !== 'ENDED' && <ReadAmazonButton id={o.id} url={o.amazonUrl} />}
+                  {o.amazonUrl && o.status !== 'DELETED' && <ReadAmazonButton id={o.id} url={o.amazonUrl} />}
                   {o.purchaseReadAt && <span className="block text-xs text-muted-foreground">{new Date(o.purchaseReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>}
                 </td>
                 <td className="px-3 py-3 whitespace-nowrap" title={o.deliveryReadAt ? `Odczyt amazon.pl: ${new Date(o.deliveryReadAt).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}` : undefined}>
@@ -98,7 +98,7 @@ export function OffersTable({ rows, web, soldKnown = true, remove, edit }: { row
                 </td>
                 <td className="px-3 py-3"><Pill tone={s.tone}>{s.label}</Pill></td>
                 <td className="px-5 py-3 text-right whitespace-nowrap">
-                  {edit && <EditOfferButton id={o.id} offerId={o.allegroOfferId} title={o.title} accountName={edit.accountName} />}
+                  {edit && <EditOfferButton id={o.id} offerId={o.allegroOfferId} title={o.title} accountName={edit.accountName} ended={o.status === 'ENDED'} />}
                   {!edit && o.draftId && <Link href={`/lister?draft=${o.draftId}`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>Edytuj</Link>}
                   {edit && <ProductCardButton id={o.id} />}
                   {remove && <ArchiveButton id={o.id} offerId={o.allegroOfferId} title={o.title} status={o.status} accountName={remove.accountName} />}

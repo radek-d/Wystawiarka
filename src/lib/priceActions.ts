@@ -2,6 +2,7 @@
 // Akcje okna zmiany ceny (alerty i karta produktu). Uprawnienia i dane sprawdza priceChange po stronie serwera.
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
+import { approveResume, resumeDialog, type ResumeData, type ResumeInput } from '@/lib/offerResume';
 import { approvePrice, priceDialog, quoteOffers, type ApproveInput, type ApproveResult, type PriceDialogData, type PriceQuote } from '@/lib/priceChange';
 import { ConfigError, HttpError, requireSession, supabaseAdmin } from '@/lib/supabase';
 
@@ -39,6 +40,30 @@ export async function approvePriceChange(raw: ApproveInput): Promise<ApproveResu
     return r;
   } catch (e) {
     return { ok: false, error: e instanceof z.ZodError ? 'Podaj cenę większą od zera, najwyżej dwa miejsca po przecinku.' : message(e) };
+  }
+}
+
+export async function loadResumeDialog(offerId: string): Promise<{ ok: true; data: ResumeData } | { ok: false; error: string }> {
+  try {
+    return { ok: true, data: await resumeDialog(await requireSession(), z.uuid().parse(offerId)) };
+  } catch (e) {
+    return { ok: false, error: message(e) };
+  }
+}
+
+const Resume = z.object({
+  offerId: z.uuid(), price: Price, stock: z.number().int().min(1).max(100_000), legacyConsent: z.boolean(), acceptBelow: z.boolean(),
+  seen: z.object({ price: z.number(), purchaseGross: z.number(), handlingTo: z.string().max(20).nullable() }),
+});
+
+/** Zatwierdzone wznowienie zakończonej oferty z nową ceną, czasem wysyłki i liczbą sztuk. Zwraca komunikat błędu albo null. */
+export async function resumeOffer(raw: ResumeInput): Promise<string | null> {
+  try {
+    const err = await approveResume(await requireSession(), Resume.parse(raw));
+    for (const p of ['/alerts', '/offers', '/']) revalidatePath(p);
+    return err;
+  } catch (e) {
+    return e instanceof z.ZodError ? 'Podaj cenę większą od zera i co najmniej jedną sztukę.' : message(e);
   }
 }
 

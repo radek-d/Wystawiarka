@@ -1,7 +1,24 @@
 'use server';
-// Stan odczytu alertów: osobny dla każdej osoby (RLS alert_reads). Nie zmienia ofert ani decyzji cenowych.
+// Stan odczytu alertów (osobny dla każdej osoby, RLS alert_reads) i zatwierdzenie czasu wysyłki.
+import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { requireSession, supabaseServer } from '@/lib/supabase';
+import { approveHandlingTime } from '@/lib/deliverySync';
+import { ConfigError, HttpError, requireSession, supabaseServer } from '@/lib/supabase';
+
+const Handling = z.object({ offerRowId: z.uuid(), from: z.string().max(20), to: z.string().regex(/^PT\d+H$/) });
+
+/** Zatwierdzona zmiana czasu wysyłki jednej oferty w Allegro. Zwraca komunikat błędu albo null. */
+export async function approveHandling(input: z.input<typeof Handling>): Promise<string | null> {
+  try {
+    const s = await requireSession();
+    const { offerRowId, from, to } = Handling.parse(input);
+    const err = await approveHandlingTime(s, offerRowId, from, to);
+    for (const p of ['/alerts', '/offers']) revalidatePath(p);
+    return err;
+  } catch (e) {
+    return e instanceof HttpError || e instanceof ConfigError ? e.message : 'Nieoczekiwany błąd. Sprawdź czas wysyłki w Allegro.';
+  }
+}
 
 const Input = z.object({
   accountId: z.uuid(),

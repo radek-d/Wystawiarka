@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { daysBetween, handlingTimeFor, parseDeliveryDate } from './amazonDelivery';
+import { daysBetween, handlingTimeFor, legacyHandling, parseDeliveryDate } from './amazonDelivery';
 
 const READ = '2026-12-11T10:00:00Z';
 
@@ -33,4 +33,11 @@ describe('handlingTimeFor', () => {
     expect(handlingTimeFor('2026-12-17', READ)).toBe('PT168H');
     expect(handlingTimeFor('2027-02-11', READ)).toBe('PT504H');
   });
+});
+
+it('legacyHandling liczy od ostatniego udanego odczytu, a po błędzie nic nie proponuje', () => {
+  const x = { delivery_date: '2026-12-14', price_read_at: READ, error: null };
+  expect(legacyHandling(x)).toBe('PT48H');
+  expect(legacyHandling({ ...x, error: 'Nie odczytano ceny' })).toBeNull();
+  expect(legacyHandling({ ...x, delivery_date: null })).toBeNull();
 });

@@ -11,6 +11,7 @@ import { approvePriceChange, keepAllegroPrice, loadPriceDialog, quotePrice, reje
 import type { PriceDialogData, PriceOffer, PriceQuote } from '@/lib/priceChange';
 import { formatPct, formatPLN } from '@/lib/pricingCalculator';
 import { parseDecimal } from '@/lib/pricingSchema';
+import { UNAVAILABLE_PRICE } from '@/lib/priceRules';
 
 const when = (iso: string) => new Date(iso).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw', dateStyle: 'short', timeStyle: 'short' });
 
@@ -19,7 +20,7 @@ function Margin({ q }: { q: PriceQuote | null | undefined }) {
   return <span className={q.meetsThreshold ? 'text-ok' : 'text-bad'}>{formatPct(q.marginPct)} · {formatPLN(q.profitNet)}</span>;
 }
 
-/** initialPrice: cena z historii do przywrócenia; bez niej okno proponuje najniższą cenę ,99 spełniającą próg. */
+/** initialPrice: cena z historii do przywrócenia albo sugerowana w alercie; bez niej okno proponuje najniższą cenę ,99 spełniającą próg. */
 export function PriceButton({ offerId, label = 'Zmień cenę', initialPrice, variant = 'default', openWithSuggestion = false }: {
   /** Okno otwiera się od razu z wyliczoną ceną ,99 (po dopisaniu linku Amazon do starej oferty). */
   openWithSuggestion?: boolean;
@@ -84,7 +85,7 @@ export function PriceButton({ offerId, label = 'Zmień cenę', initialPrice, var
   return (
     <>
       <Button size="sm" variant={variant} onClick={() => { setOpen(true); setBoth(false); void load(); }}>{label}</Button>
-      <ConfirmDialog open={open} onOpenChange={setOpen} title={initialPrice != null ? 'Przywrócić poprzednią cenę?' : 'Zmiana ceny w Allegro'} description={data?.offer.title}
+      <ConfirmDialog open={open} onOpenChange={setOpen} title={initialPrice != null ? `${label}?` : 'Zmiana ceny w Allegro'} description={data?.offer.title}
         confirmLabel={value > 0 && data ? `Zatwierdź ${formatPLN(value)} (${items.map((i) => i.accountName).join(' i ')})` : 'Zatwierdź'}
         onConfirm={async () => {
           if (!data) return loadError ?? 'Dane jeszcze się wczytują';
@@ -141,7 +142,7 @@ export function PriceButton({ offerId, label = 'Zmień cenę', initialPrice, var
                   {row('Marża i zarobek po zmianie', <Margin q={q} />)}
                   {q && row('Prowizja po zmianie', formatPLN(q.commissionGross))}
                   {q && row('Wymagane', `${q.requiredMarginPct}% i min. ${formatPLN(q.minProfitNet)}`)}
-                  {i.costStale && <p className="text-warn">Odczyt ceny Amazon jest za stary. Odśwież go przed zatwierdzeniem.</p>}
+                  {i.costStale && value !== UNAVAILABLE_PRICE && <p className="text-warn">Odczyt ceny Amazon jest za stary. Odśwież go przed zatwierdzeniem.</p>}
                 </dl>
               );
             })}

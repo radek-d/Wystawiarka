@@ -77,6 +77,7 @@ export const ExtensionAmazonPayloadSchema = z.object({
   url: z.string().max(2000).optional(),
   asin: z.string().max(20).optional(),
   deliveryText: z.string().max(300).nullable().optional(),
+  availabilityText: z.string().max(300).nullable().optional(),
   variants: z.array(z.object({ asin: z.string().regex(/^[A-Z0-9]{10}$/), label: z.string().max(200) })).max(30).optional(),
 });
 

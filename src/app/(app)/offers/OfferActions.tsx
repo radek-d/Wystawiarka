@@ -75,7 +75,7 @@ export function RemoveOfferButton({ id, offerId, title, status, accountName, leg
 }
 
 /** Szybka edycja: tytuł, cena i liczba sztuk w Allegro oraz link Amazon; stary asortyment wymaga zaznaczenia zgody. */
-export function EditOfferButton({ id, offerId, title, accountName }: { id: string; offerId: string; title: string; accountName: string }) {
+export function EditOfferButton({ id, offerId, title, accountName, ended }: { id: string; offerId: string; title: string; accountName: string; ended: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [load, setLoad] = useState<EditLoad | null>(null);
@@ -133,8 +133,8 @@ export function EditOfferButton({ id, offerId, title, accountName }: { id: strin
           if (form.amazonUrl.trim() && form.amazonUrl.trim() !== (load.amazonUrl ?? '')) {
             void readOfferAmazonNow(id, form.amazonUrl.trim()).then((x) => {
               (x.ok ? toast.success : toast.warning)(x.message);
-              // Stara oferta: od razu pokazujemy wyliczoną cenę do zatwierdzenia (chyba że cenę zmieniono w tym samym zapisie).
-              if (x.ok && load.legacy && !changes.length) setAskPrice(true);
+              // Stara, niezakończona oferta: od razu pokazujemy wyliczoną cenę do zatwierdzenia (chyba że cenę zmieniono w tym samym zapisie).
+              if (x.ok && load.legacy && !ended && !changes.length) setAskPrice(true);
               router.refresh();
             });
           }
@@ -164,7 +164,7 @@ export function EditOfferButton({ id, offerId, title, accountName }: { id: strin
             )}
             <label className="block">Link Amazon
               <input className={field} placeholder="https://www.amazon.pl/dp/…" value={form.amazonUrl} onChange={(e) => setForm({ ...form, amazonUrl: e.target.value })} />
-              {load.legacy && <span className="text-xs text-muted-foreground">Z linkiem Wystawiarka sama ustawia w Allegro czas wysyłki tej oferty według terminu dostawy z amazon.pl. Cenę wyliczy i pokaże do zatwierdzenia.</span>}
+              {load.legacy && <span className="text-xs text-muted-foreground">Z linkiem Wystawiarka wylicza cenę i czas wysyłki tej oferty z amazon.pl. Zmiany w Allegro zatwierdzasz w Alertach.</span>}
             </label>
             {changes.length > 0 && (
               <div className="rounded border p-2">
@@ -218,7 +218,7 @@ export function RefreshAmazonButton({ accountId, accountName }: { accountId: str
   const router = useRouter();
   const [progress, setProgress] = useState<string | null>(null);
   return (
-    <Button size="lg" variant="outline" disabled={progress !== null} title={`Odczytaj teraz ceny i dostawy z amazon.pl dla ofert z linkiem na koncie ${accountName} i ustaw w Allegro czas wysyłki`}
+    <Button size="lg" variant="outline" disabled={progress !== null} title={`Odczytaj teraz ceny i dostawy z amazon.pl dla ofert z linkiem na koncie ${accountName}. Zmiany ceny i czasu wysyłki zatwierdzasz w Alertach`}
       onClick={async () => {
         setProgress('Szukam ofert…');
         try {
@@ -230,12 +230,12 @@ export function RefreshAmazonButton({ accountId, accountName }: { accountId: str
           for (const [i, item] of offers.entries()) {
             setProgress(`${i + 1}/${offers.length}`);
             const x = await readOfferAmazonNow(item.offerId, item.url);
-            if (x.handling?.startsWith('zmieniono')) changed += 1;
+            if (x.handling?.startsWith('do zatwierdzenia')) changed += 1;
             else if (x.handling?.startsWith('błąd')) failed += 1;
             if (x.ok) ok += 1;
             else if (x.noExtension) { toast.warning(x.message); return; }
           }
-          (ok === offers.length && !failed ? toast.success : toast.warning)(`Odczytano ceny ${ok} z ${offers.length} ofert. Czas wysyłki w Allegro: zmieniony w ${changed}${failed ? `, błąd w ${failed}` : ''}.${ok < offers.length || failed ? ' Szczegóły w Alertach.' : ''}`);
+          (ok === offers.length && !failed ? toast.success : toast.warning)(`Odczytano ceny ${ok} z ${offers.length} ofert. Czas wysyłki do zatwierdzenia w Alertach: ${changed}${failed ? `, błąd w ${failed}` : ''}.${ok < offers.length || failed ? ' Szczegóły w Alertach.' : ''}`);
         } catch (e) {
           toast.error(e instanceof ApiError ? e.message : 'Nie udało się odświeżyć cen');
         } finally {

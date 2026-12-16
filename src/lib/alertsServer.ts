@@ -1,11 +1,11 @@
 import 'server-only';
 
 import { supabaseServer } from '@/lib/supabase';
-import { deliveryDayLabel, handlingLabel } from '@/lib/amazonDelivery';
+import { deliveryDayLabel, handlingLabel, legacyHandling } from '@/lib/amazonDelivery';
 import { formatPct, formatPLN, meetsThreshold, requiredMargin } from '@/lib/pricingCalculator';
 import { pricingSettings } from '@/lib/pricingServer';
 import { withReads, type Alert, type RawAlert } from '@/lib/alerts';
-import { asksAboutManualPrice } from '@/lib/priceRules';
+import { asksAboutManualPrice, priceAfterReturn, UNAVAILABLE, UNAVAILABLE_PRICE } from '@/lib/priceRules';
 import { syncIsLate } from '@/lib/diagnostics';
 
 /** Czas wysyłki od tylu godzin wzwyż oznaczamy jako długą dostawę z Amazona. */
@@ -21,11 +21,11 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
     sb.from('draft_delivery').select('draft_id, delivery_date, handling_time, read_at, checked_at, error').eq('allegro_account_id', accountId),
     sb.from('allegro_operations').select('id, draft_id, allegro_offer_id, status, error, request, created_at')
       .eq('allegro_account_id', accountId).eq('kind', 'set_handling_time').gte('created_at', since).order('created_at', { ascending: false }).limit(300),
-    sb.from('offer_amazon').select('offer_id, price, price_read_at, prev_price, price_changed_at, checked_at, error, sale_gross, margin_pct, profit_net, required_margin_pct, below_threshold, suggested_price, calc_error, offers(title, allegro_offer_id, draft_id, status, price_gross)')
+    sb.from('offer_amazon').select('offer_id, price, price_read_at, prev_price, price_changed_at, checked_at, error, sale_gross, margin_pct, profit_net, required_margin_pct, below_threshold, suggested_price, calc_error, delivery_date, offers(title, allegro_offer_id, draft_id, status, price_gross, handling_time)')
       .eq('allegro_account_id', accountId).limit(2000),
     sb.from('price_proposals').select('id, offer_id, status, current_price, final_price, error, decided_at, created_at, offers(title, allegro_offer_id, draft_id), profiles:decided_by(full_name, email)')
       .eq('allegro_account_id', accountId).gte('created_at', since).order('created_at', { ascending: false }).limit(1000),
-    sb.from('offers').select('id, draft_id').eq('allegro_account_id', accountId).not('draft_id', 'is', null).limit(1000),
+    sb.from('offers').select('id, draft_id, handling_time, status').eq('allegro_account_id', accountId).not('draft_id', 'is', null).limit(1000),
     pricingSettings(),
     // RLS oddaje stan synchronizacji tylko szefostwu i administratorowi; pracownica nie dostaje tego alertu.
     sb.from('allegro_sync_state').select('last_sync_at, last_error, updated_at').eq('allegro_account_id', accountId).maybeSingle(),
@@ -38,8 +38,15 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
   const latest = new Map<string, NonNullable<typeof proposals>[number]>();
   for (const p of proposals ?? []) if (!latest.has(p.offer_id)) latest.set(p.offer_id, p);
   const rowByDraft = new Map((own ?? []).map((o) => [o.draft_id as string, o.id as string]));
+  const handlingByDraft = new Map((own ?? []).map((o) => [o.draft_id as string, o.handling_time as string | null]));
+  const pendingHandling = (base: { title: string; offerId: string | null; draftId: string | null }, offerRowId: string, from: string, to: string, day: string, at: string): RawAlert => ({
+    ...base, id: `handling:${offerRowId}`, type: 'handling_pending', version: `${from}|${to}`, at, handling: { offerRowId, from, to },
+    message: `Amazon dostarczy ${deliveryDayLabel(day)}. Czas wysyłki w Allegro: z ${handlingLabel(from)} na ${handlingLabel(to)}. Bez zatwierdzenia nic się nie zmieni.` });
+  const endedDrafts = new Set((own ?? []).filter((o) => o.status === 'ENDED').map((o) => o.draft_id as string));
   const priced = new Set((prices ?? []).filter((x) => x.margin_pct != null).map((x) => x.offer_id as string));
   const low = (price: number, marginPct: number, profitNet: number) => !meetsThreshold(price, { marginPct, profitNet }, thresholds, minProfitNet);
+  const suggested = (x: { suggested_price: number | null; sale_gross: number | null }) =>
+    x.suggested_price != null && Number(x.suggested_price) !== Number(x.sale_gross) ? Number(x.suggested_price) : undefined;
   const action = (offerRowId: string) => {
     const p = latest.get(offerRowId);
     return { offerRowId, proposal: p ? { id: p.id as string, status: p.status as string } : null };
@@ -66,28 +73,63 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
   }
   for (const x of deliveries ?? []) {
     const d = byId.get(x.draft_id);
-    if (!d || d.status === 'DELETED_IN_ALLEGRO') continue;
+    if (!d || d.status === 'DELETED_IN_ALLEGRO' || endedDrafts.has(d.id)) continue;
     const base = { title: title(x.draft_id), offerId: d.allegro_offer_id, draftId: x.draft_id };
+    const rowId = rowByDraft.get(x.draft_id);
+    const inAllegro = handlingByDraft.get(x.draft_id) ?? null;
     if (!x.delivery_date && x.error) {
       alerts.push({ ...base, id: `nodel:${x.draft_id}`, type: 'delivery_missing', version: `${x.read_at}|${x.error}`, at: x.checked_at ?? x.read_at ?? d.updated_at, message: x.error });
+    } else if (rowId && x.delivery_date && x.handling_time && x.read_at && inAllegro && x.handling_time !== inAllegro) {
+      alerts.push(pendingHandling(base, rowId, inAllegro, x.handling_time, x.delivery_date, x.read_at));
     } else if (x.delivery_date && Number(x.handling_time?.match(/^PT(\d+)H$/)?.[1] ?? 0) >= LONG_HANDLING_HOURS) {
       alerts.push({ ...base, id: `long:${x.draft_id}`, type: 'delivery_long', version: x.handling_time ?? '', at: x.read_at ?? d.updated_at,
         message: `Amazon dostarczy ${deliveryDayLabel(x.delivery_date)} → czas wysyłki w Allegro ${handlingLabel(x.handling_time)}.` });
     }
   }
   for (const x of prices ?? []) {
-    const o = (Array.isArray(x.offers) ? x.offers[0] : x.offers) as { title: string | null; allegro_offer_id: string; draft_id: string | null; status: string | null; price_gross: number | null } | null;
-    if (!o || o.status === 'DELETED' || o.status === 'ENDED') continue;
+    const o = (Array.isArray(x.offers) ? x.offers[0] : x.offers) as { title: string | null; allegro_offer_id: string; draft_id: string | null; status: string | null; price_gross: number | null; handling_time: string | null } | null;
+    if (!o || o.status === 'DELETED') continue;
     const base = { title: o.title || o.allegro_offer_id, offerId: o.allegro_offer_id, draftId: o.draft_id };
+    const sale = o.price_gross != null ? Number(o.price_gross) : null;
+    if (o.status === 'ENDED') {
+      // Także oferta zakończona i zdjęta z rejestru w Wystawiarce: wznowienie przywraca ją do rejestru.
+      if (!x.error && x.price != null && x.price_read_at) {
+        const price = priceAfterReturn(sale, x.suggested_price != null ? Number(x.suggested_price) : null);
+        const handling = legacyHandling(x);
+        alerts.push({ ...base, id: `resume:${x.offer_id}`, type: 'resume_offer', at: x.price_read_at, resume: x.offer_id,
+          message: `Amazon ma ten produkt za ${formatPLN(Number(x.price))}, a oferta w Allegro jest zakończona.${price != null ? ` Cena po wznowieniu: ${formatPLN(price)}.` : ''}${handling ? ` Czas wysyłki: ${handlingLabel(handling)}.` : ''} Bez zatwierdzenia nic się nie zmieni.` });
+      }
+      continue;
+    }
+    if (x.error === UNAVAILABLE) {
+      // Cena 4999,99 zł lub wyższa już chroni przed sprzedażą, więc nie ma czego zatwierdzać.
+      if (sale != null && sale < UNAVAILABLE_PRICE) {
+        alerts.push({ ...base, id: `out:${x.offer_id}`, type: 'out_of_stock', version: `${x.price_read_at}`, at: x.checked_at ?? since,
+          price: x.price != null ? { ...action(x.offer_id), proposal: null, suggested: UNAVAILABLE_PRICE } : undefined,
+          message: `Amazon nie ma teraz tego produktu, a w Allegro nadal można go kupić za ${formatPLN(sale)}. Podnieś cenę do ${formatPLN(UNAVAILABLE_PRICE)}, żeby nikt go nie zamówił.`
+            + (x.price != null ? '' : ' Kosztu zakupu nigdy nie odczytano, więc cenę zmień w Ofertach przyciskiem „Edytuj”.') });
+      }
+      continue;
+    }
+    if (!x.error && sale === UNAVAILABLE_PRICE && !manualIds.has(x.offer_id)) {
+      const last = latest.get(x.offer_id);
+      const before = last?.status === 'confirmed' && Number(last.final_price) === UNAVAILABLE_PRICE ? Number(last.current_price) : null;
+      const back = priceAfterReturn(before, x.suggested_price != null ? Number(x.suggested_price) : null);
+      alerts.push({ ...base, id: `back:${x.offer_id}`, type: 'back_in_stock', version: `${last?.id}`, at: x.price_read_at ?? since, price: { offerRowId: x.offer_id, proposal: null, suggested: back ?? undefined },
+        message: `Amazon znów ma ten produkt za ${formatPLN(Number(x.price))}, a w Allegro jest cena ${formatPLN(sale)} z czasu niedostępności.${before != null ? ` Wcześniej: ${formatPLN(before)}.` : ''}` });
+    }
+    const wanted = o.draft_id ? null : legacyHandling(x);
+    // Bez znanego czasu wysyłki z Allegro nie ma czego porównać; zapisuje go najbliższy odczyt.
+    if (wanted && o.handling_time && wanted !== o.handling_time) alerts.push(pendingHandling(base, x.offer_id, o.handling_time, wanted, x.delivery_date!, x.price_read_at!));
     const read = x.price_read_at ? ` (odczyt ${new Date(x.price_read_at).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })})` : '';
     if (x.error && x.checked_at && (!x.price_read_at || Date.parse(x.checked_at) > Date.parse(x.price_read_at))) {
       alerts.push({ ...base, id: `noprice:${x.offer_id}`, type: 'amazon_unavailable', version: `${x.price_read_at}|${x.error}`, at: x.checked_at,
         message: `${x.error}.${x.price != null ? ` Ostatnia znana cena ${formatPLN(Number(x.price))}${read}.` : ''}` });
     }
-    if (x.price != null && x.prev_price != null && x.price_changed_at && Date.parse(x.price_changed_at) >= Date.parse(since)) {
+    if (sale !== UNAVAILABLE_PRICE && x.price != null && x.prev_price != null && x.price_changed_at && Date.parse(x.price_changed_at) >= Date.parse(since)) {
       alerts.push({ ...base, id: `price:${x.offer_id}`, type: 'amazon_price', version: x.price_changed_at, at: x.price_changed_at,
-        // Decyzję o propozycji pokazuje alert o marży; tu tylko zmiana ceny.
-        price: { offerRowId: x.offer_id, proposal: null },
+        // Decyzję o propozycji pokazuje alert o marży, a o cenie ustawionej w Allegro alert manual_price.
+        price: { offerRowId: x.offer_id, proposal: null, suggested: manualIds.has(x.offer_id) ? undefined : suggested(x) },
         message: `Koszt zakupu z ${formatPLN(Number(x.prev_price))} na ${formatPLN(Number(x.price))}${read}. Cena Allegro ${x.sale_gross != null ? formatPLN(Number(x.sale_gross)) : '—'}, marża ${x.margin_pct != null ? `${Number(x.margin_pct).toFixed(2)}%` : 'brak danych'}.` });
     }
     const p = latest.get(x.offer_id);
@@ -107,18 +149,22 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
     if (o.status === 'DELETED' || o.status === 'ENDED' || o.price_gross == null) continue;
     const price = Number(o.price_gross);
     const x = priceRow.get(o.id);
+    if (x?.error === UNAVAILABLE) continue; // pyta o nią alert o niedostępności
     // Marża tylko z wyliczenia dla tej ceny; po zmianie w Allegro synchronizacja przelicza ją na nowo.
     const calc = x?.margin_pct != null && x.price != null && Math.abs(Number(x.sale_gross) - price) < 0.005 ? x : null;
     const below = !!calc && low(price, Number(calc.margin_pct), Number(calc.profit_net));
     if (!asksAboutManualPrice(o, x?.price ?? null, below)) continue;
     const from = o.price_manual_from != null ? Number(o.price_manual_from) : null;
+    const better = calc ? suggested(calc) : undefined;
+    // Stara oferta, która ma już najniższą dobrą cenę: nie ma o co pytać.
+    if (from == null && !below && better == null) continue;
     alerts.push({ id: `manual:${o.id}`, type: 'manual_price', title: o.title || o.allegro_offer_id, offerId: o.allegro_offer_id, draftId: o.draft_id, at: o.price_manual_kept_at && x?.price_changed_at ? x.price_changed_at : o.price_manual_at!,
-      version: `${o.price_manual_at}|${below ? x?.price : ''}`, price: { ...action(o.id), keep: price },
+      version: `${o.price_manual_at}|${below ? x?.price : ''}`, price: { ...action(o.id), keep: price, suggested: better },
       message: (from != null ? `W Allegro zmieniono cenę z ${formatPLN(from)} na ${formatPLN(price)}, poza Wystawiarką.` : `Cenę ${formatPLN(price)} ustawiono w Allegro, poza Wystawiarką.`)
         + ' Wystawiarka jej nie poprawia.'
         + (calc ? ` Przy koszcie Amazon ${formatPLN(Number(calc.price))} marża wynosi ${formatPct(Number(calc.margin_pct))}, zarobek ${formatPLN(Number(calc.profit_net))}` : '')
         + (calc && below ? ` — poniżej progu (wymagane ${requiredMargin(price, thresholds)}% i min. ${formatPLN(minProfitNet)}).` : calc ? '.' : '')
-        + (below && calc?.suggested_price != null ? ` Próg spełnia cena ${formatPLN(Number(calc.suggested_price))}.` : '')
+        + (better != null ? ` Najniższa cena spełniająca próg: ${formatPLN(better)}.` : '')
         + ' Zostawić cenę z Allegro?' });
   }
   for (const p of proposals ?? []) {

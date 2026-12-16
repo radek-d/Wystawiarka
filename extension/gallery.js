@@ -276,6 +276,9 @@ function readAmazonProduct(document = window.document, address = window.location
     document.querySelector('#mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE, #deliveryBlockMessage, #ddmDeliveryMessage')?.textContent
   ).slice(0, 300) || null;
 
+  // „Dostępny”, „Obecnie niedostępny”… (głównej oferty na karcie).
+  const availabilityText = (clean(document.querySelector('#availability')?.textContent) || clean(document.querySelector('#outOfStock')?.textContent)).slice(0, 300) || null;
+
   // Warianty (kolor, rozmiar…): ASIN-y z danych twistera, a gdy ich nie ma, z przycisków wariantów.
   const ownAsin = (gallery.asin === 'oferta' ? item.asin : gallery.asin).toUpperCase();
   const variants = new Map();
@@ -320,6 +323,7 @@ function readAmazonProduct(document = window.document, address = window.location
     asin: gallery.asin === 'oferta' ? item.asin : gallery.asin,
     photos: photoUrls.slice(0, 40),
     deliveryText,
+    availabilityText,
     variants: variantList,
   };
 }

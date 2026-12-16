@@ -1,9 +1,10 @@
 import 'server-only';
 
 import { allegro } from '@/lib/allegroClient';
-import { handlingLabel, handlingTimeFor, parseDeliveryDate } from '@/lib/amazonDelivery';
+import { handlingLabel, handlingTimeFor, legacyHandling, parseDeliveryDate } from '@/lib/amazonDelivery';
 import { logDiagnostic } from '@/lib/diagnosticsServer';
-import { supabaseAdmin } from '@/lib/supabase';
+import { handlingBlocker } from '@/lib/priceRules';
+import { supabaseAdmin, type Session } from '@/lib/supabase';
 
 /** Odczyt starszy niż tyle godzin jest odświeżany przez wtyczkę. */
 export const DELIVERY_REFRESH_HOURS = 6;
@@ -18,8 +19,7 @@ type Offer = {
 
 /**
  * Zapisuje termin dostawy z amazon.pl dla szkicu. Gdy szkic ma już ofertę utworzoną przez Wystawiarkę,
- * ustawia w Allegro czas wysyłki wyliczony z terminu (decyzja Tomka 11.12.2026: automatycznie, bez akceptacji).
- * Oferta szkicu musi mieć external.id równe id szkicu. Stare oferty z linkiem Amazon obsługuje recordOfferAmazon.
+ * porównuje czas wysyłki w Allegro z wyliczonym z terminu. Zmiana czeka na zatwierdzenie w Alertach (decyzja Tomka 16.12.2026).
  */
 export async function recordDelivery(draftId: string, read: { deliveryText: string | null; error?: string | null }) {
   const admin = supabaseAdmin();
@@ -40,41 +40,66 @@ export async function recordDelivery(draftId: string, read: { deliveryText: stri
   });
 
   if (!d.allegro_offer_id || !handlingTime) return { ok: true as const, deliveryDate, handlingTime, applied: null };
-  return { ok: true as const, deliveryDate, handlingTime, applied: await applyHandlingTime(d.id, d.allegro_account_id, d.allegro_offer_id, handlingTime) };
+  return { ok: true as const, deliveryDate, handlingTime, applied: await checkHandlingTime(d.allegro_account_id, d.allegro_offer_id, handlingTime) };
 }
 
-/** draftId null: stara oferta, w której człowiek dopisał link Amazon (decyzja Tomka 16.12.2026). Innych starych ofert nie wolno tu podawać. */
-export async function applyHandlingTime(draftId: string | null, accountId: string, offerId: string, handlingTime: string): Promise<string> {
-  const admin = supabaseAdmin();
-  const path = `/sale/product-offers/${encodeURIComponent(offerId)}`;
-  const { data: offer } = await allegro<Offer>(accountId, path);
-  if (draftId && offer.external?.id !== draftId) return 'pominięto: oferta spoza Wystawiarki';
+const offerPath = (offerId: string) => `/sale/product-offers/${encodeURIComponent(offerId)}`;
+
+/** Porównuje czas wysyłki w Allegro z wyliczonym z dostawy Amazona. Tylko odczyt: zmianę zatwierdza człowiek w Alertach. */
+export async function checkHandlingTime(accountId: string, offerId: string, wanted: string): Promise<string> {
+  const { data: offer } = await allegro<Offer>(accountId, offerPath(offerId));
   if (offer.publication?.status === 'ENDED') return 'pominięto: oferta zakończona';
   const current = offer.delivery?.handlingTime ?? null;
-  const markApplied = async () => {
-    if (draftId) await admin.from('draft_delivery').update({ applied_handling_time: handlingTime, applied_at: new Date().toISOString() }).eq('draft_id', draftId);
-  };
-  if (current === handlingTime) {
-    await markApplied();
-    return 'bez zmian';
+  await supabaseAdmin().from('offers').update({ handling_time: current, handling_read_at: new Date().toISOString() }).eq('allegro_account_id', accountId).eq('allegro_offer_id', offerId);
+  return current === wanted ? 'bez zmian' : `do zatwierdzenia w Alertach, z ${handlingLabel(current)} na ${handlingLabel(wanted)}`;
+}
+
+/** Wysyła do Allegro czas wysyłki zatwierdzony w Alertach (stare i nowe oferty). Zwraca komunikat błędu albo null. */
+export async function approveHandlingTime(s: Session, offerRowId: string, from: string, to: string): Promise<string | null> {
+  const admin = supabaseAdmin();
+  const { data: o } = await admin.from('offers').select('id, allegro_account_id, allegro_offer_id, draft_id, amazon_url').eq('id', offerRowId).maybeSingle();
+  if (!o || !s.accountIds.includes(o.allegro_account_id)) return 'Nie znaleziono oferty.';
+  if (!o.draft_id && !o.amazon_url) return 'Ta oferta nie ma już linku Amazon.';
+  let wanted: string | null, readAt: string | null;
+  if (o.draft_id) {
+    const { data } = await admin.from('draft_delivery').select('handling_time, read_at').eq('draft_id', o.draft_id).maybeSingle();
+    [wanted, readAt] = [data?.handling_time ?? null, data?.read_at ?? null];
+  } else {
+    const { data } = await admin.from('offer_amazon').select('delivery_date, price_read_at, error').eq('offer_id', o.id).maybeSingle();
+    [wanted, readAt] = [data ? legacyHandling(data) : null, data?.price_read_at ?? null];
   }
-  const request = { delivery: { ...offer.delivery, handlingTime } };
-  const { data: op } = await admin.from('allegro_operations').insert({
-    allegro_account_id: accountId, draft_id: draftId, kind: 'set_handling_time', allegro_offer_id: offerId, status: 'sent',
-    idempotency_key: `handling:${draftId ?? offerId}:${handlingTime}:${Date.now()}`, request: { from: current, ...request },
+  const { data: offer } = await allegro<Offer>(o.allegro_account_id, offerPath(o.allegro_offer_id));
+  if (offer.publication?.status === 'ENDED') return 'Ta oferta jest zakończona w Allegro.';
+  if (o.draft_id && offer.external?.id !== o.draft_id) return 'Ta oferta w Allegro nie należy do tego szkicu.';
+  const current = offer.delivery?.handlingTime ?? null;
+  const saveCurrent = (handling_time: string | null) => admin.from('offers').update({ handling_time, handling_read_at: new Date().toISOString() }).eq('id', o.id);
+  const blocked = handlingBlocker({ from, to, current, wanted, readAt });
+  if (blocked) {
+    await saveCurrent(current);
+    return blocked;
+  }
+
+  const { data: approval } = await admin.from('approvals').insert({
+    subject_type: 'offer_edit', subject_id: o.id, allegro_account_id: o.allegro_account_id, approved_by: s.userId,
+    scope: { allegro_offer_id: o.allegro_offer_id, legacy: !o.draft_id, handling_time: { from, to } },
   }).select('id').single();
+  const request = { delivery: { ...offer.delivery, handlingTime: to } };
+  const { data: op } = approval ? await admin.from('allegro_operations').insert({
+    approval_id: approval.id, allegro_account_id: o.allegro_account_id, draft_id: o.draft_id, kind: 'set_handling_time', allegro_offer_id: o.allegro_offer_id, status: 'sent',
+    idempotency_key: `handling:${o.allegro_offer_id}:${approval.id}`, request: { from: current, ...request },
+  }).select('id').single() : { data: null };
+  if (!op) return 'Nie udało się zapisać decyzji. Nic nie wysłano do Allegro.';
   try {
-    await allegro(accountId, path, { method: 'PATCH', body: request });
-    await admin.from('allegro_operations').update({ status: 'confirmed', updated_at: new Date().toISOString() }).eq('id', op?.id ?? '');
-    await markApplied();
-    await admin.from('offers').update({ handling_time: handlingTime, handling_read_at: new Date().toISOString() }).eq('allegro_account_id', accountId).eq('allegro_offer_id', offerId);
-    return `zmieniono z ${handlingLabel(current)} na ${handlingLabel(handlingTime)}`;
+    await allegro(o.allegro_account_id, offerPath(o.allegro_offer_id), { method: 'PATCH', body: request });
   } catch (e) {
     const error = e instanceof Error ? e.message : 'Błąd Allegro';
-    await admin.from('allegro_operations').update({ status: 'failed', error, updated_at: new Date().toISOString() }).eq('id', op?.id ?? '');
-    await logDiagnostic({ module: 'allegro_handling_time', code: 'FAILED', message: error, accountId, draftId, offerId, operationId: op?.id });
-    return `błąd: ${error}`;
+    await admin.from('allegro_operations').update({ status: 'failed', error, updated_at: new Date().toISOString() }).eq('id', op.id);
+    await logDiagnostic({ module: 'allegro_handling_time', code: 'FAILED', message: error, accountId: o.allegro_account_id, draftId: o.draft_id, offerId: o.allegro_offer_id, operationId: op.id });
+    return error;
   }
+  await admin.from('allegro_operations').update({ status: 'confirmed', updated_at: new Date().toISOString() }).eq('id', op.id);
+  await saveCurrent(to);
+  return null;
 }
 
 /** Czas wysyłki do nowej oferty: z świeżego terminu dostawy Amazona, a bez niego null (wtedy wartość z ustawień konta). */

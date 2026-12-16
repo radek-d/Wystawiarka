@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approvalBlocker, asksAboutManualPrice, costIsStale, editBlocker, nextProposalStep, type ApprovalCheck } from './priceRules';
+import { approvalBlocker, asksAboutManualPrice, costIsStale, editBlocker, nextProposalStep, type ApprovalCheck, handlingBlocker, isUnavailable, priceAfterReturn, resumeBlocker } from './priceRules';
 
 const v = { current_price: '100.00', proposed_price: '129.99', purchase_gross: '70.00' };
 const now = { current_price: 100, proposed_price: 129.99, purchase_gross: 70, below: true };
@@ -31,8 +31,10 @@ describe('asksAboutManualPrice', () => {
     expect(asksAboutManualPrice(m, 70, false)).toBe(true);
     expect(asksAboutManualPrice({ ...m, price_manual_at: null }, 70, true)).toBe(false);
   });
-  it('o starą ofertę z ceną z Allegro pyta tylko przy za niskiej marży', () => {
-    expect(asksAboutManualPrice({ ...m, price_manual_from: null }, 70, false)).toBe(false);
+  it('o starą ofertę z kosztem z Amazona pyta raz, także przy dobrej marży', () => {
+    expect(asksAboutManualPrice({ ...m, price_manual_from: null }, 70, false)).toBe(true);
+    expect(asksAboutManualPrice({ ...m, price_manual_from: null }, null, false)).toBe(false);
+    expect(asksAboutManualPrice({ ...m, price_manual_from: null, price_manual_kept_at: '2026-12-16T08:00:00Z', price_manual_kept_cost: '70' }, 70, false)).toBe(false);
     expect(asksAboutManualPrice({ ...m, price_manual_from: null }, 70, true)).toBe(true);
   });
   it('po „zostaw” wraca tylko, gdy nowy koszt daje za niską marżę', () => {
@@ -81,4 +83,36 @@ describe('approvalBlocker', () => {
     expect(costIsStale('2026-12-13T11:00:00Z', t)).toBe(true);
     expect(costIsStale(null, t)).toBe(true);
   });
+});
+
+it('handlingBlocker przepuszcza tylko zmianę, którą człowiek widział, ze świeżego odczytu', () => {
+  const c = { from: 'PT24H', to: 'PT336H', current: 'PT24H', wanted: 'PT336H', readAt: new Date().toISOString() };
+  expect(handlingBlocker(c)).toBeNull();
+  expect(handlingBlocker({ ...c, wanted: 'PT240H' })).toContain('Termin dostawy');
+  expect(handlingBlocker({ ...c, current: 'PT48H' })).toContain('Allegro');
+  expect(handlingBlocker({ ...c, readAt: '2026-01-01T00:00:00Z' })).toContain('starszy');
+  expect(handlingBlocker({ ...c, readAt: null })).toContain('starszy');
+});
+
+it('isUnavailable rozpoznaje tylko potwierdzony brak produktu', () => {
+  for (const t of ['Obecnie niedostępny. Nie wiemy, kiedy lub czy ten produkt będzie ponownie dostępny.', 'Aktualnie niedostępny', 'Currently unavailable.']) expect(isUnavailable(t)).toBe(true);
+  for (const t of ['Dostępny', 'Zostało tylko 2 szt.', 'Tymczasowo brak w magazynie. Zamów teraz', '', null, undefined]) expect(isUnavailable(t)).toBe(false);
+});
+it('priceAfterReturn przywraca cenę sprzed blokady, ale nie poniżej najniższej dobrej', () => {
+  expect(priceAfterReturn(169.99, 149.99)).toBe(169.99);
+  expect(priceAfterReturn(169.99, 189.99)).toBe(189.99);
+  expect(priceAfterReturn(null, 189.99)).toBe(189.99);
+  expect(priceAfterReturn(9999.99, 189.99)).toBe(189.99);
+  expect(priceAfterReturn(169.99, null)).toBe(169.99);
+});
+
+it('resumeBlocker wznawia ofertę tylko z aktualnymi, zatwierdzonymi danymi', () => {
+  const ok = { handlingChanged: false, legacy: true, legacyConsent: true, fullAccess: true, meetsThreshold: true, acceptBelow: false, costStale: false, costChanged: false, priceChanged: false };
+  expect(resumeBlocker(ok)).toBeNull();
+  expect(resumeBlocker({ ...ok, fullAccess: false })).toMatch(/szefostwo/);
+  expect(resumeBlocker({ ...ok, handlingChanged: true })).toMatch(/Termin dostawy/);
+  expect(resumeBlocker({ ...ok, legacyConsent: false })).toMatch(/zgodę/);
+  expect(resumeBlocker({ ...ok, costStale: true })).toMatch(/starszy/);
+  expect(resumeBlocker({ ...ok, meetsThreshold: false })).toMatch(/poniżej progu/);
+  expect(resumeBlocker({ ...ok, meetsThreshold: false, acceptBelow: true })).toBeNull();
 });

@@ -6,6 +6,7 @@ import { allegro } from '@/lib/allegroClient';
 import { refreshSoldCounts, SOLD_REFRESH_MS } from '@/lib/allegroImport';
 import { pricingSettings, type CalculationSnapshot } from '@/lib/pricingServer';
 import { meetsThreshold } from '@/lib/pricingCalculator';
+import { offerSearch } from '@/lib/offerSearch';
 
 export type OfferRow = {
   id: string; allegroOfferId: string; title: string; status: string | null; priceGross: number | null;
@@ -35,8 +36,8 @@ export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | '
   let query = sb.from('offers')
     .select('id, allegro_offer_id, title, status, price_gross, amazon_url, draft_id, updated_at, image_url, sold_30d, handling_time, handling_read_at, drafts!offers_draft_id_fkey(category_name, category_path, purchase_gross, calculation, draft_delivery(delivery_date, read_at, error)), offer_amazon(price, price_read_at, delivery_date, sale_gross, margin_pct, profit_net, error)', { count: 'exact' })
     .eq('allegro_account_id', accountId).is('archived_at', null);
-  const q = f.q?.trim().slice(0, 120).replace(/[%_,()*"\\]/g, ' ').trim();
-  if (q) query = query.or(`title.ilike.%${q}%,allegro_offer_id.eq.${q.replace(/\D/g, '') || '0'}`);
+  const q = offerSearch(f.q);
+  if (q) query = query.or(q);
   // own: tylko oferty utworzone przez Wystawiarkę (pulpit). Bez wyszukiwania rejestr pokazuje 10 najnowszych ofert konta.
   else if (f.own) query = query.not('draft_id', 'is', null);
   // Marżę da się policzyć tylko dla ofert ze szkicem albo linkiem Amazon, więc sortujemy je wszystkie, a nie wczytane 10 wierszy.

@@ -15,6 +15,7 @@ import { ExtensionAmazonPayloadSchema, normalizeAmazonUrl, normalizeExtensionPro
 import { OfferContentSchema, validateOfferContent, type OfferContent, type ProductFacts } from '@/lib/offerContent';
 import { recordOfferAmazon } from '@/lib/offerAmazonSync';
 import { calculationSnapshot, type CalculationSnapshot } from '@/lib/pricingServer';
+import { isUnavailable } from '@/lib/priceRules';
 import { ConfigError, HttpError, requireSession, supabaseAdmin, supabaseServer } from '@/lib/supabase';
 
 const Items = z.array(z.object({ id: z.uuid(), updatedAt: z.string(), price: z.number() })).min(1).max(50);
@@ -508,7 +509,7 @@ export async function dueOfferAmazonChecks(limit = 5, opts: { accountId?: string
   const sb = await supabaseServer();
   // shortcut: 1000 ofert z linkiem na zapytanie; przy większej liczbie przenieść wybór do funkcji SQL z blokadą.
   const { data: offers } = await sb.from('offers').select('id, allegro_account_id, amazon_url')
-    .like('amazon_url', 'https://www.amazon.pl/%').not('status', 'in', '("DELETED","ENDED")')
+    .like('amazon_url', 'https://www.amazon.pl/%').neq('status', 'DELETED')
     .match(opts.accountId ? { allegro_account_id: opts.accountId } : {}).limit(1000);
   if (!offers?.length) return [];
   const { data: checks } = await sb.from('offer_amazon').select('offer_id, checked_at').in('offer_id', offers.map((o) => o.id));
@@ -543,7 +544,7 @@ export async function saveOfferAmazonRead(input: z.input<typeof SaveOfferAmazonI
     const raw = ExtensionAmazonPayloadSchema.safeParse(parsed.product);
     if (!raw.success) return await recordOfferAmazon(offer.id, { price: null, currency: null, error: 'Wtyczka zwróciła niepełne dane karty' });
     const p = normalizeExtensionProduct(raw.data, link);
-    return await recordOfferAmazon(offer.id, { price: p.price, currency: p.currency, deliveryText: p.deliveryText });
+    return await recordOfferAmazon(offer.id, { price: p.price, currency: p.currency, deliveryText: p.deliveryText, unavailable: isUnavailable(raw.data.availabilityText) });
   } catch (e) {
     return { ok: false as const, error: message(e) };
   }

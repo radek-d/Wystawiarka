@@ -51,11 +51,19 @@ export function withReads(alerts: RawAlert[], reads: { alert_id: string; version
   });
 }
 
+/** Wartość filtra typu dla „Wymaga akcji”. */
+export const ACTION_FILTER = 'action';
+const ACTION_TYPES = new Set<AlertType>(['sync_problem', 'publish_error', 'out_of_stock', 'back_in_stock', 'resume_offer', 'handling_pending', 'low_margin', 'manual_price']);
+
+/** Alert czeka na decyzję lub naprawę. Marża z odrzuconą albo właśnie wysyłaną propozycją ma już decyzję. */
+export const needsAction = (a: Alert) =>
+  ACTION_TYPES.has(a.type) && !(a.type === 'low_margin' && ['rejected', 'sending'].includes(a.price?.proposal?.status ?? ''));
+
 export const ALERT_SORTS: [string, string][] = [['', 'Od najnowszych'], ['oldest', 'Od najstarszych'], ['severity', 'Najważniejsze'], ['name', 'Nazwa produktu A–Z']];
 
 /** Filtr typu i odczytu oraz sortowanie (domyślnie od najnowszych). */
 export function filterAlerts(alerts: Alert[], f: AlertFilter): Alert[] {
-  const out = alerts.filter((a) => (!f.type || a.type === f.type) && (f.state !== 'unread' || !a.read) && (f.state !== 'read' || a.read));
+  const out = alerts.filter((a) => (!f.type || (f.type === ACTION_FILTER ? needsAction(a) : a.type === f.type)) && (f.state !== 'unread' || !a.read) && (f.state !== 'read' || a.read));
   const newest = (a: Alert, b: Alert) => Date.parse(b.at) - Date.parse(a.at);
   const by: Record<string, (a: Alert, b: Alert) => number> = {
     oldest: (a, b) => -newest(a, b),

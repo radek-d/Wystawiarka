@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { getWorkspace } from '@/lib/accounts';
-import { ALERT_SORTS, ALERT_TYPES, filterAlerts, type AlertFilter, type AlertType } from '@/lib/alerts';
+import { ACTION_FILTER, ALERT_SORTS, ALERT_TYPES, filterAlerts, needsAction, type AlertFilter, type AlertType } from '@/lib/alerts';
 import { loadAlerts } from '@/lib/alertsServer';
 import { EmptyState } from '@/components/common';
 import { AutoSubmit } from '@/components/AutoSubmit';
@@ -31,7 +31,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Promi
       <section className="overflow-hidden rounded-2xl border bg-card shadow-xs">
         <form key={`${filter.state ?? ''}|${filter.type ?? ''}|${filter.sort ?? ''}`} className="flex flex-wrap items-center gap-2 p-5">
           <AutoSubmit name="type" defaultValue={filter.type ?? ''} label="Typ alertu" className={select}
-            options={[['', `Wszystkie typy (${all.length})`], ...Object.entries(ALERT_TYPES).map(([k, v]) => [k, `${v.label} (${counts.get(k as AlertType) ?? 0})`] as [string, string])]} />
+            options={[['', `Wszystkie typy (${all.length})`], [ACTION_FILTER, `Wymaga akcji (${all.filter(needsAction).length})`], ...Object.entries(ALERT_TYPES).map(([k, v]) => [k, `${v.label} (${counts.get(k as AlertType) ?? 0})`] as [string, string])]} />
           <AutoSubmit name="state" defaultValue={filter.state ?? ''} label="Stan odczytu" className={select}
             options={[['', `Przeczytane i nieprzeczytane (${all.length})`], ['unread', `Nieprzeczytane (${unread})`], ['read', `Przeczytane (${all.length - unread})`]]} />
           <AutoSubmit name="sort" defaultValue={filter.sort ?? ''} label="Sortowanie" className={select} options={ALERT_SORTS} />

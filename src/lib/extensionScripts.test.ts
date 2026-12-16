@@ -435,3 +435,11 @@ describe('src/lib/extensionBridge.ts', () => {
     );
   });
 });
+
+it('allegroOfferId czyta numer oferty tylko z linku do oferty', () => {
+  const id = require(path.join(extDir, 'allegro-orders.js')) as (href: string) => string | null;
+  expect(id('https://allegro.pl/oferta/mis-pluszowy-20-cm-18044190725')).toBe('18044190725');
+  expect(id('https://allegro.pl/oferta/18044190725?utm=1')).toBe('18044190725');
+  expect(id('https://allegro.pl/produkt/mis-abc?offerId=18044190725')).toBe('18044190725');
+  for (const other of ['https://salescenter.allegro.com/orders/18044190725', 'tel:48600700800', 'https://allegro.pl/oferta/mis-20']) expect(id(other)).toBeNull();
+});

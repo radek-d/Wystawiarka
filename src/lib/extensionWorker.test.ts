@@ -20,6 +20,7 @@ function loadWorker() {
   let next = 100;
   const addTab = (url: string, windowId: number) => { const t = { id: next++, windowId, url }; tabs.set(t.id, t); return t; };
   const event = { addListener: () => {} };
+  const fetch = vi.fn();
   const chrome = {
     runtime: { id: 'ext', onMessage: { addListener: (h: (typeof handlers)[number]) => handlers.push(h) } },
     action: { onClicked: event }, downloads: { onChanged: event }, extension: { isAllowedIncognitoAccess: async () => true },
@@ -37,7 +38,7 @@ function loadWorker() {
       sendMessage: async () => ({ title: 'Lampka', bullets: ['x'] }),
     },
   };
-  const ctx = vm.createContext({ chrome, URL, setTimeout, clearTimeout, importScripts: (f: string) => vm.runInContext(code(f), ctx) });
+  const ctx = vm.createContext({ chrome, URL, fetch, AbortSignal, setTimeout, clearTimeout, importScripts: (f: string) => vm.runInContext(code(f), ctx) });
   vm.runInContext(code('worker.js'), ctx);
   const read = async (url: string) => {
     let answer: unknown;
@@ -45,8 +46,26 @@ function loadWorker() {
     await vi.advanceTimersByTimeAsync(2000);
     return answer;
   };
-  return { read, opened, created, tabs, windows };
+  return { read, handlers, fetch, opened, created, tabs, windows };
 }
+
+it('podaje linki Amazon tylko stronom Allegro i tylko dla numerów ofert', async () => {
+  const w = loadWorker();
+  const ask = async (ids: unknown, url = 'https://salescenter.allegro.com/orders') => {
+    let answer: unknown = 'brak odpowiedzi';
+    for (const h of w.handlers) h({ type: 'wystawiarka-offer-links', ids }, { id: 'ext', frameId: 0, url }, (r) => { answer = r; });
+    await vi.advanceTimersByTimeAsync(0);
+    return answer;
+  };
+  w.fetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ links: { '18044190725': URL_OK } }) });
+  expect(await ask(['18044190725'])).toEqual({ links: { '18044190725': URL_OK } });
+  expect(w.fetch.mock.calls[0][0]).toBe('https://wystawiarka.vercel.app/api/extension/amazon-links?ids=18044190725');
+  w.fetch.mockResolvedValueOnce({ ok: false, status: 401 });
+  expect(await ask(['18044190725'])).toEqual({ loggedOut: true });
+  expect(await ask(['18044190725'], 'https://allegro.pl.example.com/')).toBe('brak odpowiedzi');
+  expect(await ask(['1&x=2'])).toBe('brak odpowiedzi');
+  expect(w.fetch).toHaveBeenCalledTimes(2);
+});
 
 it('seria odczytów korzysta z jednego zminimalizowanego okna, które zamyka się po bezczynności', async () => {
   const w = loadWorker();

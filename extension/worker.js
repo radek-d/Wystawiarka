@@ -27,6 +27,22 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   return true
 })
 
+// ---------- Linki Amazon przy zamówieniach Allegro ----------
+
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (message.type !== 'wystawiarka-offer-links' || sender.id !== chrome.runtime.id || !/^https:\/\/(?:salescenter\.allegro\.com|allegro\.pl)\//.test(sender.url || '') ||
+      !Array.isArray(message.ids) || !message.ids.every(id => /^\d{8,14}$/.test(id))) return
+  offerLinks(message.ids).then(reply, () => reply(null))
+  return true
+})
+
+/** Sesja to zwykłe logowanie do Wystawiarki w tej przeglądarce; RLS zwraca tylko oferty kont tej osoby. */
+async function offerLinks(ids) {
+  const response = await fetch('https://wystawiarka.vercel.app/api/extension/amazon-links?ids=' + ids.join(','), { credentials: 'include', signal: AbortSignal.timeout(20000) })
+  if (response.status === 401) return { loggedOut: true }
+  return response.ok ? response.json() : null
+}
+
 // ---------- Okna w tle ----------
 // Strony Amazon otwieramy w osobnym, zminimalizowanym oknie, żeby nie pojawiały się między kartami użytkownika.
 

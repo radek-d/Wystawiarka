@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Galeria Amazon (Wystawiarka — Chrome / Opera GX)",
-  "version": "2.13.0",
+  "version": "2.14.0",
   "description": "Panel z podglądem i pobieraniem zdjęć z oferty Amazon oraz mostek importu dla Wystawiarki (Chrome i Opera GX).",
   "permissions": [
     "downloads",
@@ -58,9 +58,21 @@
       "js": [
         "wystawiarka-bridge.js"
       ]
+    },
+    {
+      "matches": [
+        "https://salescenter.allegro.com/*",
+        "https://allegro.pl/moje-allegro/sprzedaz/*"
+      ],
+      "run_at": "document_idle",
+      "js": [
+        "amazon-links.js",
+        "allegro-orders.js"
+      ]
     }
   ],
   "host_permissions": [
+    "https://wystawiarka.vercel.app/*",
     "https://*.media-amazon.com/*",
     "https://*.ssl-images-amazon.com/*",
     "https://*.images-amazon.com/*",

@@ -111,6 +111,19 @@ it('„Odśwież cenę” z zamówień czyta kartę i wysyła do Wystawiarki tyl
   expect(w.fetch).toHaveBeenCalledTimes(1);
 });
 
+it('„Do koszyka” przekazuje liczbę sztuk z zamówienia (1–30, inaczej 1)', async () => {
+  const w = loadWorker();
+  const click = async (qty: unknown) => {
+    for (const h of w.handlers) h({ type: 'wystawiarka-to-cart', url: URL_OK, qty }, { id: 'ext', frameId: 0, url: 'https://salescenter.allegro.com/orders', tab: { windowId: 7 } }, () => {});
+    await vi.advanceTimersByTimeAsync(1_000);
+    return (w.sendMessage.mock.lastCall?.[1] as { qty?: number } | undefined)?.qty;
+  };
+  w.sendMessage.mockResolvedValue({ ok: true });
+  expect(await click(2)).toBe(2);
+  expect(await click(500)).toBe(1);
+  expect(await click('2')).toBe(1);
+});
+
 it('„Do koszyka” otwiera kartę produktu w oknie zamówień i prosi o kliknięcie tylko do pierwszej odpowiedzi', async () => {
   const w = loadWorker();
   const click = async (url: string, from = 'https://salescenter.allegro.com/orders') => {
@@ -123,7 +136,7 @@ it('„Do koszyka” otwiera kartę produktu w oknie zamówień i prosi o klikni
   expect(await click(URL_OK)).toEqual({ ok: true });
   expect(w.opened).toEqual([{ url: URL_OK, windowId: 7, active: true }]);
   expect(w.sendMessage).toHaveBeenCalledTimes(3);
-  expect(w.sendMessage.mock.calls[2][1]).toEqual({ type: 'wystawiarka-add-to-cart', asin: 'B0TEST0001', last: false });
+  expect(w.sendMessage.mock.calls[2][1]).toEqual({ type: 'wystawiarka-add-to-cart', asin: 'B0TEST0001', qty: 1, last: false });
   w.sendMessage.mockResolvedValue(null);
   expect(await click(URL_OK)).toEqual({ error: 'Amazon nie wczytał karty produktu.' });
   expect(w.sendMessage.mock.lastCall?.[1]).toMatchObject({ last: true });

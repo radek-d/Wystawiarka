@@ -117,9 +117,19 @@ else {
 
   const buttonStyle = 'display:inline-block;margin:0;padding:1px 8px;border:0;border-radius:999px;color:#111;font:600 12px/18px sans-serif;text-decoration:none;white-space:nowrap;cursor:pointer;background:'
 
-  function label(id) {
+  /** Liczba sztuk z wiersza zamówienia („2x 39,99 zł”); 1, gdy jej nie widać albo wiersz ma kilka pozycji. */
+  function quantityOf(a) {
+    for (let el = a.parentElement, n = 0; el && el !== document.body && n < 5; el = el.parentElement, n++) {
+      const found = [...el.querySelectorAll('*')].filter(x => !x.closest('[data-wystawiarka]') && /^\s*\d{1,3}\s*[x×]\s+\d[\d\s.,]*\s*\S{0,4}\s*$/.test(x.textContent))
+      const leaves = found.filter(x => !found.some(y => y !== x && x.contains(y)))
+      if (leaves.length) return leaves.length === 1 ? Math.min(30, Math.max(1, parseInt(leaves[0].textContent, 10))) : 1
+    }
+    return 1
+  }
+
+  function label(id, qty = 1) {
     const box = document.createElement('div')
-    box.dataset.wystawiarka = `${id}|${loggedOut}|${links.get(id)}|${JSON.stringify(info.get(id) ?? null)}`
+    box.dataset.wystawiarka = `${id}|${qty}|${loggedOut}|${links.get(id)}|${JSON.stringify(info.get(id) ?? null)}`
     box.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex-basis:100%;margin:4px 0'
     const url = links.get(id)
     const style = buttonStyle
@@ -156,18 +166,18 @@ else {
     if (url) {
       const cart = document.createElement('button')
       cart.type = 'button'
-      cart.textContent = 'Do koszyka'
-      cart.title = 'Otwiera produkt na Amazonie i dodaje 1 sztukę do koszyka'
+      cart.textContent = qty > 1 ? `Do koszyka (${qty} szt.)` : 'Do koszyka'
+      cart.title = `Otwiera produkt na Amazonie i dodaje do koszyka ${qty} szt., tyle co w zamówieniu`
       cart.style.cssText = style + '#ffa41c'
       cart.addEventListener('click', async event => {
         event.preventDefault()
         event.stopPropagation()
         cart.disabled = true
         cart.textContent = 'Dodaję…'
-        const answer = await ask({ type: 'wystawiarka-to-cart', url })
+        const answer = await ask({ type: 'wystawiarka-to-cart', url, qty })
         cart.disabled = false
-        cart.textContent = answer?.ok ? 'Kliknięto „Dodaj” ✓' : answer ? 'Nie dodano, spróbuj ponownie' : 'Odśwież stronę (F5)'
-        cart.title = answer?.ok ? 'Kolejne kliknięcie doda następną sztukę' : answer?.error ?? 'Odśwież stronę (F5): wtyczka mogła zostać przeładowana'
+        cart.textContent = answer?.ok ? `Kliknięto „Dodaj” (${qty} szt.) ✓` : answer ? 'Nie dodano, spróbuj ponownie' : 'Odśwież stronę (F5)'
+        cart.title = answer?.ok ? `Kolejne kliknięcie doda znowu ${qty} szt.` : answer?.error ?? 'Odśwież stronę (F5): wtyczka mogła zostać przeładowana'
       })
       box.append(cart, refreshButton(id, url), allegroState(id), amazonState(id), alertsLine(id))
     }
@@ -210,7 +220,7 @@ else {
       const old = spot.nextElementSibling?.dataset.wystawiarka ? spot.nextElementSibling : null
       if (!wanted || !a.isConnected) continue
       shown.push([a, id])
-      const added = label(id)
+      const added = label(id, links.get(id) ? quantityOf(a) : 1)
       if (old?.dataset.wystawiarka === added.dataset.wystawiarka) { kept.add(old); continue }
       spot.after(added)
       kept.add(added)

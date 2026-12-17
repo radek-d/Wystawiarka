@@ -44,7 +44,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return true
   }
   if (message.type === 'wystawiarka-to-cart') {
-    addToCart(message.url, sender.tab?.windowId).then(reply, error => reply({ error: error.message }))
+    const qty = Number.isInteger(message.qty) && message.qty >= 1 && message.qty <= 30 ? message.qty : 1
+    addToCart(message.url, sender.tab?.windowId, qty).then(reply, error => reply({ error: error.message }))
     return true
   }
   if (message.type !== 'wystawiarka-offer-links' ||
@@ -93,14 +94,14 @@ async function offerLinks(ids) {
 }
 
 /** Otwiera kartę produktu na wierzchu i prosi ją o kliknięcie „Dodaj do koszyka”. Karta zostaje otwarta, żeby było widać wynik. */
-async function addToCart(raw, windowId) {
+async function addToCart(raw, windowId, qty = 1) {
   const item = amazonLinks.product(raw)
   if (!item) throw Error('Nieprawidłowy link Amazon.')
   const tab = await chrome.tabs.create({ url: item.url, windowId, active: true })
   const tries = 30
   for (let n = 1; n <= tries; n++) {
     await new Promise(resolve => setTimeout(resolve, 500))
-    const answer = await chrome.tabs.sendMessage(tab.id, { type: 'wystawiarka-add-to-cart', asin: item.asin, last: n === tries }, { frameId: 0 }).catch(() => null)
+    const answer = await chrome.tabs.sendMessage(tab.id, { type: 'wystawiarka-add-to-cart', asin: item.asin, qty, last: n === tries }, { frameId: 0 }).catch(() => null)
     if (answer) return answer
   }
   throw Error('Amazon nie wczytał karty produktu.')

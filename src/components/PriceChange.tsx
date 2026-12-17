@@ -169,7 +169,7 @@ export function KeepPriceButton({ offerId, price }: { offerId: string; price: nu
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   return (
-    <Button size="sm" disabled={busy} onClick={async () => {
+    <Button size="sm" variant="outline" disabled={busy} onClick={async () => {
       setBusy(true);
       const err = await keepAllegroPrice(offerId, price).catch(() => 'Brak połączenia z serwerem');
       setBusy(false);

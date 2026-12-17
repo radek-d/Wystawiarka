@@ -450,11 +450,17 @@ it('allegroOfferId czyta numer oferty tylko z linku do oferty', () => {
 });
 
 it('cartButton wskazuje koszyk tylko dla produktu z Wystawiarki', () => {
-  const cartButton = require(path.join(extDir, 'amazon-cart.js')) as (doc: unknown, asin: string) => { button?: unknown; error?: string } | null;
+  const cartButton = require(path.join(extDir, 'amazon-cart.js')) as (doc: unknown, asin: string, qty?: number) => { button?: unknown; select?: unknown; error?: string } | null;
   const button = makeEl({ tag: 'input' });
   const page = (asin: string, ...buttons: MockElement[]) => makeMockDocument({ 'input#ASIN': [makeEl({ tag: 'input', value: asin })], '#add-to-cart-button': buttons });
   expect(cartButton(page('B0BBN8VCXT', button), 'B0BBN8VCXT')).toEqual({ button });
   expect(cartButton(page('B0BBN8VCXT'), 'B0BBN8VCXT')).toBeNull();
   expect(cartButton(page('B0INNYWAR1', button), 'B0BBN8VCXT')?.error).toMatch(/inny wariant/);
   expect(cartButton(makeMockDocument({ '#add-to-cart-button': [button] }), 'B0BBN8VCXT')).toBeNull();
+  // 2 sztuki z zamówienia: lista „Ilość” musi mieć 2, inaczej nic nie klikamy.
+  const select = { options: [{ value: '1' }, { value: '2' }, { value: '3' }] } as unknown as MockElement;
+  const withQty = makeMockDocument({ 'input#ASIN': [makeEl({ tag: 'input', value: 'B0BBN8VCXT' })], '#add-to-cart-button': [button], 'select#quantity': [select] });
+  expect(cartButton(withQty, 'B0BBN8VCXT', 2)).toEqual({ button, select });
+  expect(cartButton(withQty, 'B0BBN8VCXT', 5)?.error).toMatch(/5 szt/);
+  expect(cartButton(page('B0BBN8VCXT', button), 'B0BBN8VCXT', 2)?.error).toMatch(/ręcznie/);
 });

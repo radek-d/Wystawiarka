@@ -140,6 +140,34 @@ export type ProductFacts = {
   notes?: string; // dane dodane przez pracownika
 };
 
+// Liczby w tekście: „36”, „12,5”, „1.5” (nie część słowa ani dłuższej liczby).
+const NUMBERS = /(?<![\p{L}\p{N}.,])\d+(?:[.,]\d+)?(?![\p{N}]|[.,]\d)/gu;
+const numbersIn = (s: string) => [...s.matchAll(NUMBERS)].map((m) => Number(m[0].replace(',', '.')));
+// Ta sama wartość w innej jednostce: lata↔miesiące, cm↔mm, m↔cm, kg↔g, l↔ml.
+const SCALES = [1, 12, 1 / 12, 10, 0.1, 100, 0.01, 1000, 0.001];
+
+/**
+ * Ostrzeżenia przeciw zmyślaniu: liczby w treści (wiek, wymiary, moc, liczba sztuk…), których nie ma w danych produktu,
+ * także po przeliczeniu jednostek. Nie blokują publikacji, pracownik sprawdza je przed akceptacją.
+ */
+export function unverifiedNumbers(c: OfferContent, f: ProductFacts): Issue[] {
+  const known = numbersIn(factsToText(f));
+  const ok = (n: number) => SCALES.some((k) => known.some((x) => Math.abs(x - n * k) < 1e-6));
+  const fields: [string, string][] = [
+    ['title', c.title],
+    ...c.benefits.map((b, i): [string, string] => [`benefits.${i}`, `${b.heading} ${b.body}`]),
+    ...c.specification.map((s): [string, string] => ['specification', s.value]),
+    ...(c.packageContents ?? []).map((p): [string, string] => ['content', p]),
+    ...c.faq.map((q): [string, string] => ['faq', q.answer]),
+  ];
+  const out: Issue[] = [];
+  for (const [field, text] of fields) {
+    const bad = [...new Set(numbersIn(text).filter((n) => !ok(n)))];
+    if (bad.length) out.push({ field, message: `Sprawdź: ${bad.join(', ')} — tej liczby nie ma w danych produktu (możliwe zmyślenie).` });
+  }
+  return out;
+}
+
 export function factsToText(f: ProductFacts): string {
   const parts = [
     f.title && `Nazwa z karty produktu: ${f.title}`,

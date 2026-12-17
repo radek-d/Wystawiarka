@@ -9,7 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Missing } from '@/components/common';
 import { api, ApiError } from '@/lib/clientApi';
 import { helperGenerate, useHelperStatus } from '@/components/chatgptHelper';
-import { hasForbiddenTitleWord, parseWritingBlocks, validateOfferContent, withoutForbiddenWords, type OfferContent, type ProductFacts } from '@/lib/offerContent';
+import { hasForbiddenTitleWord, parseWritingBlocks, unverifiedNumbers, validateOfferContent, withoutForbiddenWords, type OfferContent, type ProductFacts } from '@/lib/offerContent';
 
 const EMPTY: OfferContent = {
   title: '', benefits: Array.from({ length: 4 }, () => ({ heading: '', body: '' })), specification: [], faq: [],
@@ -33,6 +33,7 @@ export function SectionEditor({ aiEnabled, aiProvider, chatgpt, facts, draftId, 
   const c = content ?? EMPTY;
   const issues = content ? validateOfferContent(content, { brand: facts.brand }) : [];
   const issuesFor = (f: string) => issues.filter((i) => i.field === f || i.field.startsWith(`${f}.`));
+  const guesses = content ? unverifiedNumbers(content, facts) : [];
 
   async function generate(mode: 'generate' | 'chatgpt', force = false) {
     setBusy(mode);
@@ -187,6 +188,7 @@ export function SectionEditor({ aiEnabled, aiProvider, chatgpt, facts, draftId, 
             {c.faq.length < 3 && <Button size="sm" variant="outline" disabled={!editable} onClick={() => set({ faq: [...c.faq, { question: '', answer: '' }] })}>Dodaj pytanie</Button>}
           </fieldset>
           {issuesFor('content').map((i, n) => <p key={n} className="text-xs text-bad">{i.message}</p>)}
+          {guesses.map((i, n) => <p key={`g${n}`} role="status" className="text-xs text-warn">{i.message}</p>)}
         </div>
       ) : (
         <DescriptionPreview content={c} />

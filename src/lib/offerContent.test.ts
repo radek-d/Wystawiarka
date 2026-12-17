@@ -161,3 +161,15 @@ describe('opis Allegro', () => {
     expect(benefits).not.toContain('<h');
   });
 });
+
+import { unverifiedNumbers } from './offerContent';
+describe('unverifiedNumbers', () => {
+  const base = { title: 'LALKA SYRENKA DLA DZIECI', benefits: [], specification: [], faq: [] };
+  const facts = { specs: [{ name: 'Minimalny wiek (MIESIĄCE)', value: '36.0' }, { name: 'Wysokość', value: '30 cm' }], bullets: ['4 tryby światła'] };
+  it('liczby z danych i ich przeliczenia przechodzą, zmyślone są zgłaszane', () => {
+    expect(unverifiedNumbers({ ...base, faq: [{ question: 'Wiek?', answer: 'Od 3 lat (36 miesięcy), 300 mm wysokości, 4 tryby.' }] }, facts)).toEqual([]);
+    const r = unverifiedNumbers({ ...base, faq: [{ question: 'Wiek?', answer: 'Od 5 lat, bateria 7 h.' }] }, facts);
+    expect(r).toHaveLength(1);
+    expect(r[0].message).toContain('5, 7');
+  });
+});

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { allegro, AllegroError, commissionPreview } from '@/lib/allegroClient';
-import { normalizeAmazonUrl } from '@/lib/amazonSource';
+import { normalizeSourceUrl } from '@/lib/shopSource';
 import { recalcOffer } from '@/lib/offerAmazonSync';
 import { editBlocker } from '@/lib/priceRules';
 import { calculate, formatPct, meetsThreshold, requiredMargin } from '@/lib/pricingCalculator';
@@ -189,8 +189,8 @@ export async function editOffer(id: string, raw: z.input<typeof EditInput>): Pro
     // Link Amazon: zmiana tylko w Wystawiarce (nic nie idzie do Allegro), także dla starego asortymentu.
     let amazonUrl: string | null = null;
     if (input.amazonUrl?.trim()) {
-      const link = normalizeAmazonUrl(input.amazonUrl);
-      if (!link) return { ok: false, error: 'Nieprawidłowy link Amazon — wklej link do karty produktu (z /dp/ i ASIN).' };
+      const link = normalizeSourceUrl(input.amazonUrl);
+      if (!link) return { ok: false, error: 'Nieprawidłowy link — wklej link https do strony produktu (Amazon z /dp/ i ASIN, Empik, Media Expert, Allegro lub inny sklep).' };
       amazonUrl = link.url;
     }
     if (amazonUrl !== row.amazon_url) {

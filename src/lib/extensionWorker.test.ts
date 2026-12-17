@@ -23,7 +23,9 @@ function loadWorker() {
   const event = { addListener: () => {} };
   const fetch = vi.fn();
   const sendMessage = vi.fn<(...a: unknown[]) => Promise<unknown>>(async () => ({ title: 'Lampka', bullets: ['x'] }));
+  const executeScript = vi.fn<(...a: unknown[]) => Promise<unknown>>(async () => [{ result: null }]);
   const chrome = {
+    scripting: { executeScript },
     runtime: { id: 'ext', onMessage: { addListener: (h: (typeof handlers)[number]) => handlers.push(h) } },
     action: { onClicked: event }, downloads: { onChanged: event }, extension: { isAllowedIncognitoAccess: async () => true },
     storage: { local: {}, session: {
@@ -49,8 +51,36 @@ function loadWorker() {
     await vi.advanceTimersByTimeAsync(2000);
     return answer;
   };
-  return { read, handlers, fetch, sendMessage, opened, created, tabs, windows, loading };
+  return { read, handlers, fetch, sendMessage, executeScript, opened, created, tabs, windows, loading, ctx };
 }
+
+it('link do innego sklepu czyta w oknie odczytów cenę i dostawę ze strony; http i Amazon bez /dp/ odrzuca', async () => {
+  const w = loadWorker();
+  const page = { title: 'Lalka', url: 'https://www.empik.com/lalka,p1', priceText: '89.99 PLN', availabilityText: null, deliveryText: 'Dostawa jutro' };
+  w.executeScript.mockResolvedValueOnce([{ result: null }]).mockResolvedValue([{ result: page }]);
+  expect(await w.read('https://www.empik.com/lalka,p1')).toEqual(page);
+  expect(w.opened.at(-1)).toMatchObject({ url: 'https://www.empik.com/lalka,p1', active: false });
+  expect(w.created[0]).toMatchObject({ state: 'minimized', incognito: false });
+  expect(await w.read('http://www.empik.com/lalka,p1')).toMatchObject({ error: expect.stringContaining('Wklej prawidłowy link') });
+  expect(await w.read('https://www.amazon.pl/s?k=lalka')).toMatchObject({ error: expect.stringContaining('Wklej prawidłowy link') });
+});
+
+it('readShopPage: cena i dostępność z JSON-LD, termin dostawy z linii strony bez zwrotów', () => {
+  const { ctx } = loadWorker();
+  const ld = { '@context': 'https://schema.org', '@graph': [{ '@type': 'Product', name: 'Lalka Syrenka', offers: { '@type': 'Offer', price: '129,99', priceCurrency: 'PLN', availability: 'https://schema.org/InStock' } }] };
+  ctx.location = { href: 'https://www.mediaexpert.pl/lalka' };
+  ctx.document = {
+    title: 'Lalka | Media Expert',
+    querySelectorAll: () => [{ textContent: JSON.stringify(ld) }],
+    querySelector: () => null,
+    body: { innerText: 'Lalka Syrenka\nZwrot do 30 dni\nDarmowa dostawa od 99 zł\nKurier\ndostawa czw. 18 gru.\nOpinie' },
+  };
+  expect(vm.runInContext('readShopPage()', ctx)).toEqual({
+    title: 'Lalka Syrenka', url: 'https://www.mediaexpert.pl/lalka', priceText: '129.99 PLN', availabilityText: null, deliveryText: 'Kurier dostawa czw. 18 gru.',
+  });
+  ctx.document = { title: 'Lalka', querySelectorAll: () => [], querySelector: () => null, body: { innerText: 'Produkt chwilowo niedostępny' } };
+  expect(vm.runInContext('readShopPage()', ctx)).toMatchObject({ priceText: null, availabilityText: 'Obecnie niedostępny', title: 'Lalka' });
+});
 
 it('podaje linki Amazon tylko stronom Allegro i tylko dla numerów ofert', async () => {
   const w = loadWorker();

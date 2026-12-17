@@ -169,6 +169,8 @@ Pozwól zapisać osobny szablon dla pary konto Allegro i kategoria. Szablon moż
 
 ### Szkic, akceptacja i publikacja
 
+**Decyzja Tomka z 17 grudnia 2026 r.:** zaakceptowany szkic od razu wystawia aktywną ofertę w Allegro, bez osobnego kroku aktywacji (D31 w docs/plan-projektu.md).
+
 Waliduj szkic w aplikacji oraz względem aktualnych wymagań Allegro. Zapis lokalny ma trafiać do kolejki `PENDING_APPROVAL` wybranego konta. Każde utworzenie oferty w Allegro, również nieaktywnej, i jej publikacja muszą wynikać z zaakceptowanego zakresu działania. Po nadaniu numeru oferty przez Allegro zapisz go razem z identyfikatorem konta i linkiem Amazon. Przy publikacji użyj konta przypisanego do szkicu i sprawdź po stronie serwera dostęp pracownika do tego konta oraz potwierdzenie ręcznego przeglądu zdjęć dla danej wersji nowego szkicu.
 
 Przechowuj stan akceptacji w aplikacji oraz stan publikacji zgłoszony przez Allegro. Potwierdź wynik operacji asynchronicznej przed oznaczeniem oferty jako aktywnej. Ponowienie po przerwanym żądaniu powinno wznowić pracę na tym samym szkicu. Zapisuj powód błędu i pozwól wznowić edycję.

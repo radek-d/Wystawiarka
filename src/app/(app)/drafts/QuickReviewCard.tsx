@@ -17,7 +17,7 @@ import { formatPct, formatPLN } from '@/lib/pricingCalculator';
 import { confirmImages, draftImages } from '@/app/(app)/lister/actions';
 import { eanInCatalog, setDraftQuickFields } from './actions';
 import { amazonThumb } from '@/lib/safeUrl';
-import { hasForbiddenTitleWord, validateOfferContent, withoutForbiddenWords, type OfferContent, type ProductFacts } from '@/lib/offerContent';
+import { hasForbiddenTitleWord, unverifiedNumbers, validateOfferContent, withoutForbiddenWords, type OfferContent, type ProductFacts } from '@/lib/offerContent';
 import { CategoryPicker, type PickedCategory } from '@/components/lister/CategoryPicker';
 import type { ChatgptState } from '@/components/lister/SectionEditor';
 
@@ -577,6 +577,7 @@ export function QuickReviewCard({
           <Input id={`qr-title-${draft.id}`} value={content.title} disabled={savingFields}
             onChange={(e) => setContent({ ...content, title: e.target.value.toLocaleUpperCase('pl') })} />
           {contentIssues.map((i) => <p key={i.message} className="text-xs text-bad">{i.message}</p>)}
+          {unverifiedNumbers(content, draft.facts).map((i) => <p key={`g${i.field}${i.message}`} role="status" className="text-xs text-warn">{i.message}</p>)}
           {hasForbiddenTitleWord(content.title) && (
             <Button type="button" size="xs" variant="outline" onClick={() => setContent({ ...content, title: withoutForbiddenWords(content.title) })}>Popraw tytuł</Button>
           )}
@@ -705,7 +706,7 @@ export function QuickReviewCard({
           ) : draft.status !== 'PENDING_APPROVAL' ? (
             <span>Komplet danych. Przekaż szkic do decyzji, aby go zaakceptować.</span>
           ) : (
-            <span className="text-ok">Gotowe do akceptacji (utworzy nieaktywną ofertę w Allegro).</span>
+            <span className="text-ok">Gotowe do akceptacji (od razu wystawi ofertę w Allegro).</span>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">

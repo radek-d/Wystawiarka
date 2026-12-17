@@ -95,10 +95,11 @@ async function readNow(target: { offerId: string } | { sourceId: string }, url: 
   }
   const res = await api<{ ok: boolean; price?: number | null; error?: string; handling?: string | null; retry?: boolean }>('/api/amazon/refresh', { json: body }).catch((e) => ({ ok: false, error: errorText(e), price: null }));
   if (!res.ok) return { ok: false, message: res.error ?? 'Nie udało się zapisać odczytu' };
-  if ('retry' in res && res.retry) return { ok: false, message: `Przeglądarka nie odczytała karty amazon.pl: ${(body as { error?: string }).error}. Spróbuj ponownie za chwilę.` };
+  const shop = URL.canParse(url) ? new URL(url).hostname.replace(/^www\./, '') : 'sklepu';
+  if ('retry' in res && res.retry) return { ok: false, message: `Przeglądarka nie odczytała strony ${shop}: ${(body as { error?: string }).error}. Spróbuj ponownie za chwilę.` };
   const handling = 'handling' in res ? res.handling : null;
   const note = handling ? ` Czas wysyłki w Allegro: ${handling}.` : '';
   return res.price != null
-    ? { ok: true, handling, message: `Odczytano cenę z amazon.pl: ${res.price.toFixed(2).replace('.', ',')} zł.${note}` }
-    : { ok: false, handling, message: `Nie odczytano ceny z amazon.pl. Produkt może być niedostępny.${note}` };
+    ? { ok: true, handling, message: `Odczytano cenę z ${shop}: ${res.price.toFixed(2).replace('.', ',')} zł.${note}` }
+    : { ok: false, handling, message: `Nie odczytano ceny z ${shop}. Produkt może być niedostępny.${note}` };
 }

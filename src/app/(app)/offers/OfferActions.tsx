@@ -162,9 +162,9 @@ export function EditOfferButton({ id, offerId, title, accountName, ended }: { id
                 {!load.fullAccess && <p className="text-xs text-muted-foreground">Tytuł i liczbę sztuk zmienia szefostwo lub administrator.</p>}
               </>
             )}
-            <label className="block">Link Amazon
-              <input className={field} placeholder="https://www.amazon.pl/dp/…" value={form.amazonUrl} onChange={(e) => setForm({ ...form, amazonUrl: e.target.value })} />
-              {load.legacy && <span className="text-xs text-muted-foreground">Z linkiem Wystawiarka wylicza cenę i czas wysyłki tej oferty z amazon.pl. Zmiany w Allegro zatwierdzasz w Alertach.</span>}
+            <label className="block">Link do produktu (Amazon, Empik, Media Expert, Allegro lub inny sklep)
+              <input className={field} placeholder="https://…" value={form.amazonUrl} onChange={(e) => setForm({ ...form, amazonUrl: e.target.value })} />
+              {load.legacy && <span className="text-xs text-muted-foreground">Z linkiem Wystawiarka wylicza cenę i czas wysyłki tej oferty ze sklepu. Zmiany w Allegro zatwierdzasz w Alertach.</span>}
             </label>
             {changes.length > 0 && (
               <div className="rounded border p-2">

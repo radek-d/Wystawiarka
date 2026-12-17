@@ -1,6 +1,7 @@
 import 'server-only';
-// Utworzenie nieaktywnej oferty w Allegro na podstawie zaakceptowanego szkicu (D9: publikacja to osobny krok).
+// Utworzenie oferty w Allegro na podstawie zaakceptowanego szkicu i od razu jej wystawienie (D31 zastępuje D9).
 // Operacja ma stały klucz idempotencji (szkic + akceptacja); przy niepewnym wyniku najpierw uzgadniamy stan z Allegro.
+import { randomUUID } from 'node:crypto';
 import { allegro, AllegroError, categoryParameters, commissionPreview, hosts, uploadImage, type AllegroAccountRow } from '@/lib/allegroClient';
 import { enforceFixedParameters, extractEanFromParams, toAllegroParameters, type ParamValue } from '@/lib/allegroParams';
 import { draftChecks } from '@/lib/draftChecks';
@@ -85,8 +86,49 @@ async function ensureGpsr(admin: Admin, d: Draft, offerId: string): Promise<stri
   }
 }
 
+type Published = { status: 'ACTIVE' | 'PENDING_PUBLISH' | 'CREATED_INACTIVE'; error: string | null };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Wystawienie utworzonej oferty (D31: akceptacja szkicu = od razu aktywna oferta). Allegro aktywuje zwykle po 10–20 s;
+ * czekamy do ok. 12 s, dalej szkic ma status „Aktywacja w toku”, a synchronizacja ofert dokończy go sama (trigger w bazie).
+ */
+async function activateOffer(accountId: string, offerId: string, current: string | null): Promise<Published> {
+  if (current === 'ACTIVE') return { status: 'ACTIVE', error: null };
+  if (current === 'ACTIVATING') return { status: 'PENDING_PUBLISH', error: null };
+  const command = `/sale/offer-publication-commands/${randomUUID()}`;
+  try {
+    await allegro(accountId, command, {
+      method: 'PUT', body: { offerCriteria: [{ type: 'CONTAINS_OFFERS', offers: [{ id: offerId }] }], publication: { action: 'ACTIVATE' } },
+    });
+  } catch (e) {
+    return { status: 'CREATED_INACTIVE', error: `Oferta ${offerId} jest utworzona, ale Allegro jej nie wystawiło: ${e instanceof HttpError ? e.message : 'błąd Allegro'}. Kliknij „Wystaw w Allegro”.` };
+  }
+  for (let n = 0; n < 8; n++) {
+    await sleep(1500);
+    try {
+      const { data } = await allegro<{ tasks?: { result?: string; message?: string }[] }>(accountId, `${command}/tasks`);
+      const t = data.tasks?.[0];
+      if (t?.result === 'FAIL') return { status: 'CREATED_INACTIVE', error: `Allegro nie wystawiło oferty ${offerId}: ${t.message || 'bez podania przyczyny'}. Kliknij „Wystaw w Allegro”, gdy poprawisz przyczynę.` };
+      const { data: o } = await allegro<{ publication?: { status?: string } }>(accountId, `/sale/product-offers/${offerId}`);
+      if (o.publication?.status === 'ACTIVE') return { status: 'ACTIVE', error: null };
+    } catch { /* chwilowy błąd odczytu: kolejna próba */ }
+  }
+  return { status: 'PENDING_PUBLISH', error: null };
+}
+
+/** Zapis wyniku wystawienia w szkicu i rejestrze. Szkic najpierw, żeby trigger na offers nie dopisał drugiego zdarzenia „published”. */
+async function savePublished(admin: Admin, d: Draft, offerId: string, p: Published) {
+  const { error } = await admin.from('drafts').update({ status: p.status, allegro_offer_id: offerId, last_error: p.error }).eq('id', d.id);
+  if (error) throw new Error(`drafts update: ${error.message}`);
+  const offerStatus = p.status === 'ACTIVE' ? 'ACTIVE' : p.status === 'PENDING_PUBLISH' ? 'ACTIVATING' : 'INACTIVE';
+  await admin.from('offers').update({ status: offerStatus, updated_at: new Date().toISOString() })
+    .eq('allegro_account_id', d.allegro_account_id).eq('allegro_offer_id', offerId);
+  if (p.status === 'ACTIVE') await admin.from('work_events').insert({ allegro_account_id: d.allegro_account_id, draft_id: d.id, kind: 'published' });
+}
+
 /** Zapis utworzonej oferty. Operację potwierdzamy na końcu: jeśli zapis rejestru lub szkicu się nie uda, ponowienie go dokończy. */
-async function markCreated(admin: Admin, d: Draft, op: Operation, offerId: string, allegroStatus: string | null) {
+async function markCreated(admin: Admin, d: Draft, op: Operation, offerId: string, allegroStatus: string | null): Promise<Published> {
   const { error } = await admin.from('offers').upsert({
     allegro_account_id: d.allegro_account_id, allegro_offer_id: offerId, draft_id: d.id, amazon_source_id: d.amazon_source_id,
     amazon_url: d.amazon_url, title: d.title, status: allegroStatus ?? 'INACTIVE', price_gross: d.price_gross, category_id: d.category_id,
@@ -94,11 +136,28 @@ async function markCreated(admin: Admin, d: Draft, op: Operation, offerId: strin
   }, { onConflict: 'allegro_account_id,allegro_offer_id' });
   if (error) throw new Error(`offers upsert: ${error.message}`);
   const gpsrIssue = await ensureGpsr(admin, d, offerId);
-  const { error: dErr } = await admin.from('drafts').update({ status: 'CREATED_INACTIVE', allegro_offer_id: offerId, last_error: gpsrIssue }).eq('id', d.id);
-  if (dErr) throw new Error(`drafts update: ${dErr.message}`);
+  // Z brakami zgłaszanymi przez Allegro oferta zostaje nieaktywna: pracownik poprawia je i klika „Wystaw w Allegro”.
+  const published = gpsrIssue ? { status: 'CREATED_INACTIVE' as const, error: gpsrIssue } : await activateOffer(d.allegro_account_id, offerId, allegroStatus);
+  await savePublished(admin, d, offerId, published);
   await admin.from('allegro_operations').update({ status: 'confirmed', allegro_offer_id: offerId, error: null, updated_at: new Date().toISOString() }).eq('id', op.id);
   await admin.from('work_events').insert({ allegro_account_id: d.allegro_account_id, draft_id: d.id, kind: 'offer_created' });
   await resolvePublishDiagnostics(d.id);
+  return published;
+}
+
+/** „Wystaw w Allegro” dla oferty utworzonej wcześniej jako nieaktywna oraz sprawdzenie aktywacji w toku. */
+async function publishCreated(admin: Admin, d: Draft): Promise<CreateResult> {
+  const offerId = d.allegro_offer_id;
+  if (!offerId) return { draftId: d.id, status: d.status, error: 'Szkic nie ma numeru oferty w Allegro' };
+  const { data: o } = await allegro<{ publication?: { status?: string } }>(d.allegro_account_id, `/sale/product-offers/${offerId}`);
+  const current = o.publication?.status ?? null;
+  if (current === 'ENDED') return { draftId: d.id, status: d.status, error: `Oferta ${offerId} jest zakończona w Allegro.` };
+  // Aktywacja w toku: tylko sprawdzamy stan, bez drugiego polecenia.
+  const p = d.status === 'PENDING_PUBLISH' && current !== 'ACTIVE'
+    ? { status: 'PENDING_PUBLISH' as const, error: null }
+    : await activateOffer(d.allegro_account_id, offerId, current);
+  await savePublished(admin, d, offerId, p);
+  return { draftId: d.id, status: p.status, offerId, error: p.error ?? undefined };
 }
 
 /**
@@ -224,7 +283,7 @@ async function buildRequest(admin: Admin, d: Draft) {
 export type CreateResult = { draftId: string; status: string; offerId?: string; error?: string };
 
 /**
- * Tworzy nieaktywną ofertę dla zaakceptowanego szkicu. Wywołanie wyłącznie po approve_draft:
+ * Tworzy ofertę dla zaakceptowanego szkicu i od razu ją wystawia. Wywołanie wyłącznie po approve_draft:
  * sprawdza, że szkic wciąż odpowiada zakresowi akceptacji (cena, wersja zdjęć, czas zmiany).
  */
 export async function createOfferFromDraft(draftId: string): Promise<CreateResult> {
@@ -253,8 +312,8 @@ export async function createOfferFromDraft(draftId: string): Promise<CreateResul
   if (knownId) {
     try {
       const { data: offer } = await allegro<{ id: string; publication?: { status?: string } }>(d.allegro_account_id, `/sale/product-offers/${knownId}`);
-      await markCreated(admin, d, op, offer.id, offer.publication?.status ?? null);
-      return { draftId, status: 'CREATED_INACTIVE', offerId: offer.id };
+      const p = await markCreated(admin, d, op, offer.id, offer.publication?.status ?? null);
+      return { draftId, status: p.status, offerId: offer.id, error: p.error ?? undefined };
     } catch (e) {
       if (e instanceof AllegroError && e.status === 404) {
         // Allegro potwierdza, że oferty nie ma: nowa oferta dopiero po ponownym zapisie i akceptacji szkicu (nowa operacja).
@@ -277,7 +336,10 @@ export async function createOfferFromDraft(draftId: string): Promise<CreateResul
   // Przed każdym POST sprawdzamy, czy oferta z tego szkicu już powstała (przerwane lub niepewne wcześniejsze wywołanie).
   try {
     const existing = await findExisting(d);
-    if (existing) { await markCreated(admin, d, op, existing.id, existing.status); return { draftId, status: 'CREATED_INACTIVE', offerId: existing.id }; }
+    if (existing) {
+      const p = await markCreated(admin, d, op, existing.id, existing.status);
+      return { draftId, status: p.status, offerId: existing.id, error: p.error ?? undefined };
+    }
   } catch (e) {
     const msg = e instanceof HttpError ? e.message : 'Nie udało się sprawdzić stanu w Allegro';
     await failDraft(admin, d.id, op, 'UNCERTAIN', `${msg}. Ponów sprawdzenie później.`);
@@ -323,8 +385,8 @@ export async function createOfferFromDraft(draftId: string): Promise<CreateResul
       await admin.from('drafts').update({ allegro_offer_id: offerId }).eq('id', d.id);
       return { draftId, status: 'CREATING', offerId };
     }
-    await markCreated(admin, d, op, offerId, res.data?.publication?.status ?? null);
-    return { draftId, status: 'CREATED_INACTIVE', offerId };
+    const p = await markCreated(admin, d, op, offerId, res.data?.publication?.status ?? null);
+    return { draftId, status: p.status, offerId, error: p.error ?? undefined };
   } catch (e) {
     if (e instanceof AllegroError && e.status < 500 && e.code !== 'NETWORK') {
       const msg = catalogErrorText(e.details, extractEanFromParams(d.parameters)) ?? e.message;
@@ -344,6 +406,7 @@ export async function confirmPendingCreate(draftId: string): Promise<CreateResul
   if (!d) throw new HttpError(404, 'Nie znaleziono szkicu');
   // CREATING bez numeru oferty: wywołanie przerwało się przed odpowiedzią Allegro — uzgadniamy jak stan niepewny.
   if (d.status === 'UNCERTAIN' || (d.status === 'CREATING' && !d.allegro_offer_id)) return createOfferFromDraft(draftId);
+  if (d.status === 'CREATED_INACTIVE' || d.status === 'PENDING_PUBLISH') return publishCreated(admin, d);
   if (d.status !== 'CREATING') return { draftId, status: d.status };
   const { data: op } = await admin.from('allegro_operations').select(OP_COLUMNS)
     .eq('draft_id', d.id).eq('kind', 'create_offer').order('created_at', { ascending: false }).limit(1).single<Operation>();
@@ -376,6 +439,6 @@ export async function confirmPendingCreate(draftId: string): Promise<CreateResul
     if (r.status === 202) return { draftId, status: 'CREATING' };
   }
   const { data: offer } = await allegro<{ id: string; publication?: { status?: string } }>(d.allegro_account_id, `/sale/product-offers/${d.allegro_offer_id}`);
-  await markCreated(admin, d, op, offer.id, offer.publication?.status ?? null);
-  return { draftId, status: 'CREATED_INACTIVE', offerId: offer.id };
+  const p = await markCreated(admin, d, op, offer.id, offer.publication?.status ?? null);
+  return { draftId, status: p.status, offerId: offer.id, error: p.error ?? undefined };
 }

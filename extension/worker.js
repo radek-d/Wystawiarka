@@ -131,7 +131,7 @@ async function closeBackgroundWindow(key) {
 
 async function importProduct(raw) {
   const url = amazonLinks.strictPage(raw)
-  if (!url) throw Error('Wklej prawidłowy link HTTPS do produktu Amazon (/dp/ASIN).')
+  if (!url) return readShop(raw)
   clearTimeout(readerTimer)
   const tab = await chrome.tabs.create({ url, windowId: await backgroundWindow('readerWindow', false), active: false })
   let noPrice = null
@@ -155,6 +155,96 @@ async function importProduct(raw) {
     // Przez kolejkę, żeby nie zamknąć okna w trakcie następnego odczytu.
     readerTimer = setTimeout(() => enqueueImport(() => closeBackgroundWindow('readerWindow')), READER_IDLE_MS)
   }
+}
+
+// ---------- Inne sklepy (Empik, Media Expert, Allegro, dowolny sklep) ----------
+// Tylko cena, dostępność i termin dostawy: koszt zakupu i czas wysyłki oferty, tak jak z amazon.pl.
+
+function shopUrl(raw) {
+  try {
+    const u = new URL(String(raw).trim())
+    if (u.protocol !== 'https:' || u.port || u.username || u.password || !/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(u.hostname) || /(?:^|\.)amazon\./i.test(u.hostname)) return null
+    return u.href
+  } catch { return null }
+}
+
+async function readShop(raw) {
+  const url = shopUrl(raw)
+  if (!url) throw Error('Wklej prawidłowy link HTTPS do strony produktu w sklepie (Amazon z /dp/ASIN).')
+  clearTimeout(readerTimer)
+  const tab = await chrome.tabs.create({ url, windowId: await backgroundWindow('readerWindow', false), active: false })
+  let last = null
+  let afterLoad = 0
+  try {
+    for (let attempt = 0; attempt < 45; attempt++) {
+      if (attempt) await new Promise(resolve => setTimeout(resolve, 700))
+      const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readShopPage }).catch(() => [])
+      const page = res?.result
+      if (page?.title) last = page
+      const loaded = (await chrome.tabs.get(tab.id).catch(() => null))?.status === 'complete'
+      if (last?.priceText && last.deliveryText) return last
+      // Termin dostawy i cenę sklepy często doczytują po wczytaniu strony: po pełnym wczytaniu czekamy jeszcze ok. 5 s.
+      if (loaded && ++afterLoad > 7 && last) return last
+    }
+    if (last) return last
+    throw Error('Sklep nie pokazał strony produktu w przeglądarce. Otwórz link ręcznie i sprawdź, czy strona działa.')
+  } finally {
+    await chrome.tabs.remove(tab.id).catch(() => {})
+    clearTimeout(readerTimer)
+    readerTimer = setTimeout(() => enqueueImport(() => closeBackgroundWindow('readerWindow')), READER_IDLE_MS)
+  }
+}
+
+/** Działa w karcie sklepu (chrome.scripting), więc musi być samodzielna: dane produktu (JSON-LD, meta) i linie z terminem dostawy. */
+function readShopPage() {
+  const out = { title: '', url: location.href, priceText: null, availabilityText: null, deliveryText: null }
+  const products = []
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return
+    if (Array.isArray(n)) return n.forEach(walk)
+    if ([].concat(n['@type'] || []).some(t => /^(?:Product|IndividualProduct|ProductGroup)$/i.test(t))) products.push(n)
+    walk(n['@graph']); walk(n.mainEntity); walk(n.hasVariant)
+  }
+  for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
+    try { walk(JSON.parse(s.textContent)) } catch {}
+  }
+  for (const p of products) {
+    const offers = [].concat(p.offers || []).flatMap(o => (o && o.offers ? [].concat(o.offers) : [o]))
+    for (const o of offers) {
+      const price = o && (o.price ?? o.lowPrice ?? o.priceSpecification?.price)
+      if (price == null || out.priceText) continue
+      out.priceText = String(price).replace(',', '.') + ' ' + (o.priceCurrency || o.priceSpecification?.priceCurrency || p.offers?.priceCurrency || 'PLN')
+      out.title = String(p.name || '')
+      if (/OutOfStock|SoldOut|Discontinued/i.test(String(o.availability || ''))) out.availabilityText = 'Obecnie niedostępny'
+    }
+  }
+  if (!out.priceText) {
+    const meta = (sel) => document.querySelector(sel)?.getAttribute('content')
+    // Cena promocyjna przed zwykłą (Empik: product:sale_price:amount przy pustym product:price:amount), na końcu widoczna cena z „zł”.
+    const shown = [...document.querySelectorAll('[itemprop="price"], [data-ta="price"], [data-testid*="price" i]')].map(e => e.textContent || '').find(t => /\d.*zł/.test(t))
+    const price = meta('meta[property="product:sale_price:amount"]') || meta('meta[property="product:price:amount"]') || meta('meta[property="og:price:amount"]') || meta('[itemprop="price"][content]') || shown
+    const currency = meta('meta[property="product:price:currency"]') || meta('meta[property="og:price:currency"]') || meta('[itemprop="priceCurrency"]') || 'PLN'
+    if (price && /\d/.test(price)) out.priceText = price.trim().replace(/\s+/g, ' ') + ' ' + currency
+  }
+  out.title = (out.title || document.querySelector('meta[property="og:title"]')?.getAttribute('content') || document.title || '').trim().slice(0, 900)
+  const text = document.body?.innerText || ''
+  if (!out.priceText && /(?:produkt|towar|oferta)\s+(?:jest\s+)?(?:chwilowo |obecnie |czasowo |aktualnie )?niedostępn|brak w magazynie|wyprzedan|oferta (?:została )?zakończona/i.test(text)) {
+    out.availabilityText = 'Obecnie niedostępny'
+  }
+  const KEY = /dostaw|wysył|wysyl|kurier|u ciebie|doręcz|otrzymasz|paczkomat/i
+  const WHEN = /jutro|dzi[śs]|poniedzia|wtor|środ|czwart|piąt|sobot|niedziel|\b(?:pon|wt|śr|czw|pt|sob|ndz)\.|\d{1,2}\.\d{1,2}|\d{1,2}\s*(?:sty|lut|mar|kwi|maj|cze|lip|sie|wrz|paź|lis|gru)|\d+\s*(?:h\b|godz|dni|dzień|dnia)/i
+  const lines = text.split('\n').map(s => s.replace(/\s+/g, ' ').trim()).filter(s => s && s.length < 160).slice(0, 4000)
+  const found = []
+  for (let i = 0; i < lines.length && found.length < 3; i++) {
+    const line = lines[i]
+    if (/zwrot|darmowa dostawa od|gwarancj/i.test(line)) continue
+    let both = KEY.test(line) && WHEN.test(line) ? line : null
+    // Nagłówek („Kurier”) i termin w następnej linii czytamy razem, a tamtej linii już nie liczymy osobno.
+    if (!both && KEY.test(line) && lines[i + 1] && WHEN.test(lines[i + 1]) && !/zwrot/i.test(lines[i + 1])) both = line + ' ' + lines[++i]
+    if (both && !found.includes(both)) found.push(both)
+  }
+  out.deliveryText = found.length ? found.join(' | ').slice(0, 300) : null
+  return out
 }
 
 // ---------- Agent szukający produktów ----------

@@ -5,14 +5,14 @@ import { z } from 'zod';
 import { approveHandlingTime } from '@/lib/deliverySync';
 import { ConfigError, HttpError, requireSession, supabaseServer } from '@/lib/supabase';
 
-const Handling = z.object({ offerRowId: z.uuid(), from: z.string().max(20), to: z.string().regex(/^PT\d+H$/) });
+const Handling = z.object({ offerRowId: z.uuid(), from: z.string().max(20), to: z.string().regex(/^PT\d+H$/), manual: z.boolean().optional() });
 
 /** Zatwierdzona zmiana czasu wysyłki jednej oferty w Allegro. Zwraca komunikat błędu albo null. */
 export async function approveHandling(input: z.input<typeof Handling>): Promise<string | null> {
   try {
     const s = await requireSession();
-    const { offerRowId, from, to } = Handling.parse(input);
-    const err = await approveHandlingTime(s, offerRowId, from, to);
+    const { offerRowId, from, to, manual } = Handling.parse(input);
+    const err = await approveHandlingTime(s, offerRowId, from, to, manual);
     for (const p of ['/alerts', '/offers']) revalidatePath(p);
     return err;
   } catch (e) {

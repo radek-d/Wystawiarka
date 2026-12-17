@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { CheckCheck, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ALERT_TYPES, type Alert } from '@/lib/alerts';
-import { handlingLabel } from '@/lib/amazonDelivery';
+import { ALLEGRO_HANDLING_HOURS, handlingLabel } from '@/lib/amazonDelivery';
 import { formatPLN } from '@/lib/pricingCalculator';
 import { ConfirmDialog, Pill } from '@/components/common';
 import { KeepPriceButton, PriceButton, RejectButton } from '@/components/PriceChange';
@@ -26,9 +26,9 @@ function RelinkButton({ alert, offerRowId }: { alert: Alert; offerRowId: string 
   return (
     <>
       <Button size="sm" variant={alert.type === 'amazon_link' ? 'default' : 'outline'} onClick={() => { setUrl(''); setOpen(true); }}>Podaj nowy link</Button>
-      <ConfirmDialog open={open} onOpenChange={setOpen} title="Nowy link Amazon" description={`${alert.title} · AL ${alert.offerId}`} confirmLabel="Zapisz link"
+      <ConfirmDialog open={open} onOpenChange={setOpen} title="Nowy link do produktu" description={`${alert.title} · AL ${alert.offerId}`} confirmLabel="Zapisz link"
         onConfirm={async () => {
-          if (!url.trim()) return 'Wklej link do karty produktu na amazon.pl.';
+          if (!url.trim()) return 'Wklej link do strony produktu w sklepie.';
           const r = await editOffer(offerRowId, { amazonUrl: url });
           if (!r.ok) return r.error ?? 'Nie udało się zapisać linku';
           toast.success('Zapisano nowy link. Cenę i dostawę z tej karty Wystawiarka odczyta przy najbliższym odświeżeniu.');
@@ -36,8 +36,8 @@ function RelinkButton({ alert, offerRowId }: { alert: Alert; offerRowId: string 
           router.refresh();
           return null;
         }}>
-        <Label htmlFor={`relink-${offerRowId}`}>Link do tego samego produktu na amazon.pl</Label>
-        <Input id={`relink-${offerRowId}`} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://www.amazon.pl/dp/…" autoFocus />
+        <Label htmlFor={`relink-${offerRowId}`}>Link do tego samego produktu: amazon.pl, Empik, Media Expert, Allegro lub inny sklep</Label>
+        <Input id={`relink-${offerRowId}`} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" autoFocus />
         <p className="text-muted-foreground">Sprawdź, że to ten sam model, wariant i liczba sztuk. Oferta w Allegro się nie zmieni. Po odczycie nowej karty dostaniesz propozycję ceny do zatwierdzenia.</p>
       </ConfirmDialog>
     </>
@@ -62,6 +62,35 @@ function HandlingButton({ alert, handling }: { alert: Alert; handling: NonNullab
           return null;
         }}>
         <p>Czas wysyłki: <b>{change}</b></p>
+        {!alert.draftId && <p className="text-warn">To stara oferta spoza Wystawiarki. Zatwierdzając, zgadzasz się na jej zmianę w Allegro.</p>}
+      </ConfirmDialog>
+    </>
+  );
+}
+
+/** Sklep nie podaje terminu dostawy: osoba wybiera czas wysyłki, a dopiero zatwierdzenie wysyła go do Allegro. */
+function ManualHandlingButton({ alert, manual }: { alert: Alert; manual: NonNullable<Alert['manualHandling']> }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [to, setTo] = useState('PT48H');
+  const id = `mh-${manual.offerRowId}`;
+  return (
+    <>
+      <Button size="sm" onClick={() => setOpen(true)}>Ustaw czas wysyłki</Button>
+      <ConfirmDialog open={open} onOpenChange={setOpen} title="Ustawić czas wysyłki w Allegro?" description={`${alert.title} · AL ${alert.offerId}`} confirmLabel="Zatwierdź i wyślij do Allegro"
+        onConfirm={async () => {
+          const err = await approveHandling({ offerRowId: manual.offerRowId, from: manual.from, to, manual: true });
+          router.refresh();
+          if (err) return err;
+          toast.success(`Allegro przyjęło czas wysyłki: ${handlingLabel(to)}`);
+          window.dispatchEvent(new Event(ALERTS_CHANGED));
+          return null;
+        }}>
+        <p>Obecnie w Allegro: <b>{manual.from ? handlingLabel(manual.from) : 'nieznany'}</b></p>
+        <Label htmlFor={id}>Nowy czas wysyłki</Label>
+        <select id={id} value={to} onChange={(e) => setTo(e.target.value)} className="h-8 w-full rounded-lg border border-input bg-background px-2 text-sm">
+          {ALLEGRO_HANDLING_HOURS.map((h) => <option key={h} value={`PT${h}H`}>{handlingLabel(`PT${h}H`)}</option>)}
+        </select>
         {!alert.draftId && <p className="text-warn">To stara oferta spoza Wystawiarki. Zatwierdzając, zgadzasz się na jej zmianę w Allegro.</p>}
       </ConfirmDialog>
     </>
@@ -131,6 +160,7 @@ export function AlertsList({ rows, accountId, web }: { rows: Alert[]; accountId:
                 {a.resume && <ResumeButton offerId={a.resume} />}
                 {a.relink && <RelinkButton alert={a} offerRowId={a.relink} />}
                 {a.handling && <HandlingButton alert={a} handling={a.handling} />}
+                {a.manualHandling && <ManualHandlingButton alert={a} manual={a.manualHandling} />}
                 {a.price && <PriceButton offerId={a.price.offerRowId} initialPrice={a.price.suggested} label={a.price.suggested != null ? `Zmień na ${formatPLN(a.price.suggested)}` : 'Sprawdź i zmień cenę'} />}
                 {a.price?.proposal?.status === 'open' && <RejectButton proposalId={a.price.proposal.id} title={a.title} />}
                 {a.draftId && <Link href={`/lister?draft=${a.draftId}`} className="text-sm underline">Otwórz szkic</Link>}

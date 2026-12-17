@@ -53,6 +53,8 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
     const p = latest.get(offerRowId);
     return { offerRowId, proposal: p ? { id: p.id as string, status: p.status as string } : null };
   };
+  // Czas wysyłki ustawiony z Alertów w ostatnich 30 dniach: alert o braku terminu dostawy już załatwiony.
+  const handled = new Set(ops.filter((o) => o.status === 'confirmed').map((o) => o.allegro_offer_id as string));
   const byId = new Map(drafts.map((d) => [d.id, d]));
   const title = (id: string | null) => (id && byId.get(id)?.title) || 'Szkic bez tytułu';
   const alerts: RawAlert[] = [];
@@ -80,7 +82,9 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
     const rowId = rowByDraft.get(x.draft_id);
     const inAllegro = handlingByDraft.get(x.draft_id) ?? null;
     if (!x.delivery_date && x.error) {
-      alerts.push({ ...base, id: `nodel:${x.draft_id}`, type: 'delivery_missing', version: `${x.read_at}|${x.error}`, at: x.checked_at ?? x.read_at ?? d.updated_at, message: x.error });
+      if (d.allegro_offer_id && handled.has(d.allegro_offer_id)) continue;
+      alerts.push({ ...base, id: `nodel:${x.draft_id}`, type: 'delivery_missing', version: `${x.read_at}|${x.error}`, at: x.checked_at ?? x.read_at ?? d.updated_at, message: x.error,
+        manualHandling: rowId ? { offerRowId: rowId, from: inAllegro ?? '' } : undefined });
     } else if (rowId && x.delivery_date && x.handling_time && x.read_at && inAllegro && x.handling_time !== inAllegro) {
       alerts.push(pendingHandling(base, rowId, inAllegro, x.handling_time, x.delivery_date, x.read_at));
     } else if (x.delivery_date && Number(x.handling_time?.match(/^PT(\d+)H$/)?.[1] ?? 0) >= LONG_HANDLING_HOURS) {
@@ -124,6 +128,11 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
       const back = priceAfterReturn(before, x.suggested_price != null ? Number(x.suggested_price) : null);
       alerts.push({ ...base, id: `back:${x.offer_id}`, type: 'back_in_stock', version: `${last?.id}`, at: x.price_read_at ?? since, price: { offerRowId: x.offer_id, proposal: null, suggested: back ?? undefined },
         message: `Amazon znów ma ten produkt za ${formatPLN(Number(x.price))}, a w Allegro jest cena ${formatPLN(sale)} z czasu niedostępności.${before != null ? ` Wcześniej: ${formatPLN(before)}.` : ''}` });
+    }
+    // Stara oferta, której sklep nie podaje terminu dostawy (D32): czas wysyłki do wybrania ręcznie.
+    if (!o.draft_id && !x.error && x.price != null && x.price_read_at && !x.delivery_date && !handled.has(o.allegro_offer_id)) {
+      alerts.push({ ...base, id: `nodate:${x.offer_id}`, type: 'delivery_missing', version: 'nodate', at: x.price_read_at, manualHandling: { offerRowId: x.offer_id, from: o.handling_time ?? '' },
+        message: `Sklep nie podaje terminu dostawy tego produktu, więc Wystawiarka nie wyliczy czasu wysyłki. Wybierz go ręcznie${o.handling_time ? ` (teraz w Allegro: ${handlingLabel(o.handling_time)})` : ''}.` });
     }
     const wanted = o.draft_id ? null : legacyHandling(x);
     // Bez znanego czasu wysyłki z Allegro nie ma czego porównać; zapisuje go najbliższy odczyt.
@@ -188,10 +197,10 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
     return [o?.allegro_offer_id, o?.title];
   }));
   for (const o of ops) {
-    const req = o.request as { from?: string | null; delivery?: { handlingTime?: string } } | null;
+    const req = o.request as { from?: string | null; manual?: boolean; delivery?: { handlingTime?: string } } | null;
     const change = `z ${handlingLabel(req?.from)} na ${handlingLabel(req?.delivery?.handlingTime)}`;
     const base = { title: o.draft_id ? title(o.draft_id) : offerTitle.get(o.allegro_offer_id) || o.allegro_offer_id, offerId: o.allegro_offer_id, draftId: o.draft_id, at: o.created_at };
-    if (o.status === 'confirmed') alerts.push({ ...base, id: `op:${o.id}`, type: 'handling_changed', message: `Czas wysyłki w Allegro zmieniony ${change} (termin dostawy amazon.pl).` });
+    if (o.status === 'confirmed') alerts.push({ ...base, id: `op:${o.id}`, type: 'handling_changed', message: `Czas wysyłki w Allegro zmieniony ${change} (${req?.manual ? 'wybrany ręcznie' : 'termin dostawy ze sklepu'}).` });
     else if (o.status === 'failed') alerts.push({ ...base, id: `op:${o.id}`, type: 'handling_failed', message: `Nie udało się zmienić czasu wysyłki ${change}: ${o.error ?? 'błąd Allegro'}` });
   }
   return withReads(alerts, reads);

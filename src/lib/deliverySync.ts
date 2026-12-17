@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { allegro } from '@/lib/allegroClient';
-import { handlingLabel, handlingTimeFor, legacyHandling, parseDeliveryDate } from '@/lib/amazonDelivery';
+import { ALLEGRO_HANDLING_HOURS, handlingLabel, handlingTimeFor, legacyHandling, parseDeliveryDate } from '@/lib/amazonDelivery';
 import { logDiagnostic } from '@/lib/diagnosticsServer';
 import { handlingBlocker, retryableReadError } from '@/lib/priceRules';
 import { supabaseAdmin, type Session } from '@/lib/supabase';
@@ -42,7 +42,7 @@ export async function recordDelivery(draftId: string, read: { deliveryText: stri
   await admin.from('draft_delivery').upsert({
     draft_id: d.id, allegro_account_id: d.allegro_account_id, delivery_date: deliveryDate, delivery_text: read.deliveryText?.slice(0, 300) ?? null,
     read_at: now, checked_at: now, handling_time: handlingTime,
-    error: deliveryDate ? null : 'Brak terminu dostawy na amazon.pl (produkt może być niedostępny)',
+    error: deliveryDate ? null : 'Sklep nie podaje terminu dostawy (produkt może być niedostępny). Możesz ustawić czas wysyłki ręcznie.',
   });
 
   if (!d.allegro_offer_id || !handlingTime) return { ok: true as const, deliveryDate, handlingTime, applied: null };
@@ -61,7 +61,7 @@ export async function checkHandlingTime(accountId: string, offerId: string, want
 }
 
 /** Wysyła do Allegro czas wysyłki zatwierdzony w Alertach (stare i nowe oferty). Zwraca komunikat błędu albo null. */
-export async function approveHandlingTime(s: Session, offerRowId: string, from: string, to: string): Promise<string | null> {
+export async function approveHandlingTime(s: Session, offerRowId: string, from: string, to: string, manual = false): Promise<string | null> {
   const admin = supabaseAdmin();
   const { data: o } = await admin.from('offers').select('id, allegro_account_id, allegro_offer_id, draft_id, amazon_url').eq('id', offerRowId).maybeSingle();
   if (!o || !s.accountIds.includes(o.allegro_account_id)) return 'Nie znaleziono oferty.';
@@ -79,7 +79,11 @@ export async function approveHandlingTime(s: Session, offerRowId: string, from: 
   if (o.draft_id && offer.external?.id !== o.draft_id) return 'Ta oferta w Allegro nie należy do tego szkicu.';
   const current = offer.delivery?.handlingTime ?? null;
   const saveCurrent = (handling_time: string | null) => admin.from('offers').update({ handling_time, handling_read_at: new Date().toISOString() }).eq('id', o.id);
-  const blocked = handlingBlocker({ from, to, current, wanted, readAt });
+  // Ręczny wybór (sklep bez terminu dostawy, D32): wartość z listy Allegro, a obecny czas taki, jaki widziała osoba zatwierdzająca.
+  const blocked = manual
+    ? (!ALLEGRO_HANDLING_HOURS.some((h) => `PT${h}H` === to) ? 'Wybierz czas wysyłki z listy.'
+      : from && current !== from ? 'Czas wysyłki w Allegro zmienił się w międzyczasie. Odśwież stronę i wybierz ponownie.' : null)
+    : handlingBlocker({ from, to, current, wanted, readAt });
   if (blocked) {
     await saveCurrent(current);
     return blocked;
@@ -92,7 +96,7 @@ export async function approveHandlingTime(s: Session, offerRowId: string, from: 
   const request = { delivery: { ...offer.delivery, handlingTime: to } };
   const { data: op } = approval ? await admin.from('allegro_operations').insert({
     approval_id: approval.id, allegro_account_id: o.allegro_account_id, draft_id: o.draft_id, kind: 'set_handling_time', allegro_offer_id: o.allegro_offer_id, status: 'sent',
-    idempotency_key: `handling:${o.allegro_offer_id}:${approval.id}`, request: { from: current, ...request },
+    idempotency_key: `handling:${o.allegro_offer_id}:${approval.id}`, request: { from: current, ...(manual ? { manual: true } : {}), ...request },
   }).select('id').single() : { data: null };
   if (!op) return 'Nie udało się zapisać decyzji. Nic nie wysłano do Allegro.';
   try {

@@ -17,6 +17,19 @@ describe('parseDeliveryDate', () => {
     expect(parseDeliveryDate('Obecnie niedostępny', READ)).toBeNull();
     expect(parseDeliveryDate(null, READ)).toBeNull();
   });
+  it('formaty innych sklepów (READ to piątek 11 grudnia 2026)', () => {
+    expect(parseDeliveryDate('Dostawa czw. 17 gru.', READ)).toBe('2026-12-17');
+    expect(parseDeliveryDate('Kurier: dostawa 15.12', READ)).toBe('2026-12-15');
+    expect(parseDeliveryDate('Odbiór 05.01.2027', READ)).toBe('2027-01-05');
+    expect(parseDeliveryDate('Dostawa pojutrze', READ)).toBe('2026-12-13');
+    expect(parseDeliveryDate('U Ciebie we wtorek', READ)).toBe('2026-12-15');
+    expect(parseDeliveryDate('Dostawa w piątek', READ)).toBe('2026-12-18');
+    // Wysyłka w 24 h: nadanie w poniedziałek, dostawa we wtorek.
+    expect(parseDeliveryDate('Wysyłka w 24 godziny', READ)).toBe('2026-12-15');
+    expect(parseDeliveryDate('Dostawa w 2-3 dni robocze', READ)).toBe('2026-12-16');
+    expect(parseDeliveryDate('Cena 19.99 zł | Zwrot do 30 dni', READ)).toBeNull();
+    expect(parseDeliveryDate('Zamów w ciągu 3 godz. 20 min', READ)).toBeNull();
+  });
   it('daysBetween', () => {
     expect(daysBetween('2026-12-31', '2027-01-01')).toBe(1);
     expect(daysBetween('2026-12-13', '2026-12-15')).toBe(2);

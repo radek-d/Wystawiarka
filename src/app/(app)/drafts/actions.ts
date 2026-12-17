@@ -1,5 +1,5 @@
 'use server';
-// Decyzje w kolejce szkiców: akceptacja (pojedyncza lub grupowa) z utworzeniem nieaktywnej oferty w Allegro,
+// Decyzje w kolejce szkiców: akceptacja (pojedyncza lub grupowa) z utworzeniem i wystawieniem oferty w Allegro,
 // zwrot do poprawy z powodem, sprawdzenie stanu operacji w Allegro.
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
@@ -11,12 +11,13 @@ import { APPROVE_LIMIT } from '@/lib/status';
 import { DELIVERY_REFRESH_HOURS, recordDelivery } from '@/lib/deliverySync';
 import { draftChecks } from '@/lib/draftChecks';
 import { eanConflictText, findEanConflict, type CatalogProduct } from '@/lib/eanCatalog';
-import { ExtensionAmazonPayloadSchema, normalizeAmazonUrl, normalizeExtensionProduct } from '@/lib/amazonSource';
+import { ExtensionAmazonPayloadSchema, normalizeAmazonUrl, normalizeExtensionProduct, parsePrice } from '@/lib/amazonSource';
+import { normalizeSourceUrl } from '@/lib/shopSource';
 import { claimChecks } from '@/lib/amazonSources';
 import { OfferContentSchema, validateOfferContent, type OfferContent, type ProductFacts } from '@/lib/offerContent';
 import { recordOfferAmazon } from '@/lib/offerAmazonSync';
 import { calculationSnapshot, type CalculationSnapshot } from '@/lib/pricingServer';
-import { unavailableOnCard } from '@/lib/priceRules';
+import { isUnavailable, unavailableOnCard } from '@/lib/priceRules';
 import { ConfigError, HttpError, requireSession, supabaseAdmin, supabaseServer } from '@/lib/supabase';
 
 const Items = z.array(z.object({ id: z.uuid(), updatedAt: z.string(), price: z.number() })).min(1).max(50);
@@ -507,7 +508,7 @@ export async function dueOfferAmazonChecks(limit = 5, opts: { accountId?: string
   const sb = await supabaseServer();
   // shortcut: 1000 ofert z linkiem na zapytanie; przy większej liczbie przenieść wybór do funkcji SQL z blokadą.
   const { data: offers } = await sb.from('offers').select('id, allegro_account_id, amazon_url')
-    .like('amazon_url', 'https://www.amazon.pl/%').neq('status', 'DELETED')
+    .not('amazon_url', 'is', null).neq('status', 'DELETED')
     .match(opts.accountId ? { allegro_account_id: opts.accountId } : {}).limit(1000);
   if (!offers?.length) return [];
   const { data: checks } = await sb.from('offer_amazon').select('offer_id, checked_at').in('offer_id', offers.map((o) => o.id));
@@ -533,14 +534,21 @@ export async function saveOfferAmazonRead(input: z.input<typeof SaveOfferAmazonI
     const { data: offer } = await sb.from('offers').select('id, allegro_account_id, amazon_url').eq('id', parsed.offerId).maybeSingle();
     if (!offer) return { ok: false as const, error: 'Nie znaleziono oferty' };
     await requireSession({ accountId: offer.allegro_account_id });
-    const link = offer.amazon_url ? normalizeAmazonUrl(offer.amazon_url) : null;
-    if (!link) return { ok: false as const, error: 'Oferta nie ma poprawnego linku Amazon' };
+    const source = offer.amazon_url ? normalizeSourceUrl(offer.amazon_url) : null;
+    if (!source) return { ok: false as const, error: 'Oferta nie ma poprawnego linku do produktu' };
     if (parsed.error || parsed.product === undefined) {
-      return await recordOfferAmazon(offer.id, { price: null, currency: null, error: parsed.error ?? 'Błąd odczytu amazon.pl' });
+      return await recordOfferAmazon(offer.id, { price: null, currency: null, error: parsed.error ?? `Błąd odczytu ${source.shop}` });
     }
     const raw = ExtensionAmazonPayloadSchema.safeParse(parsed.product);
     if (!raw.success) return await recordOfferAmazon(offer.id, { price: null, currency: null, error: 'Wtyczka zwróciła niepełne dane karty' });
-    const p = normalizeExtensionProduct(raw.data, link);
+    if (!source.amazon) {
+      // Inny sklep: brak ceny bez napisu o niedostępności to błąd odczytu strony, nie znak, że produktu nie ma.
+      const priced = raw.data.priceText ? parsePrice(raw.data.priceText) : null;
+      const unavailable = isUnavailable(raw.data.availabilityText);
+      if (!priced && !unavailable) return await recordOfferAmazon(offer.id, { price: null, currency: null, error: `Nie odczytano ceny ze strony ${source.shop}. Otwórz link i sprawdź, czy produkt jest w sprzedaży.` });
+      return await recordOfferAmazon(offer.id, { price: priced?.price ?? null, currency: priced?.currency ?? null, deliveryText: raw.data.deliveryText ?? null, unavailable });
+    }
+    const p = normalizeExtensionProduct(raw.data, normalizeAmazonUrl(source.url)!);
     return await recordOfferAmazon(offer.id, { price: p.price, currency: p.currency, deliveryText: p.deliveryText, unavailable: unavailableOnCard(p.price, raw.data.availabilityText) });
   } catch (e) {
     return { ok: false as const, error: message(e) };

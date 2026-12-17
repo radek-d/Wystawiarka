@@ -16,7 +16,7 @@ export const ALERT_TYPES: Record<AlertType, { label: string; tone: Tone; weight:
   manual_price: { label: 'Cena ustawiona w Allegro', tone: 'warn', weight: 1 },
   amazon_price: { label: 'Zmiana ceny Amazon', tone: 'warn', weight: 1 },
   amazon_unavailable: { label: 'Brak ceny na amazon.pl', tone: 'warn', weight: 1 },
-  delivery_missing: { label: 'Brak terminu dostawy (amazon.pl)', tone: 'warn', weight: 1 },
+  delivery_missing: { label: 'Brak terminu dostawy', tone: 'warn', weight: 1 },
   delivery_long: { label: 'Długa dostawa z Amazona', tone: 'warn', weight: 2 },
   handling_changed: { label: 'Zmieniono czas wysyłki', tone: 'info', weight: 3 },
   price_changed: { label: 'Zmieniono cenę', tone: 'ok', weight: 3 },
@@ -34,6 +34,8 @@ export type Alert = {
   price?: { offerRowId: string; proposal: { id: string; status: string } | null; /** Cena ustawiona w Allegro, o którą pytamy. */ keep?: number; /** Najniższa cena ,99 spełniająca próg, gdy różni się od obecnej. */ suggested?: number };
   /** Zmiana czasu wysyłki w Allegro czekająca na zatwierdzenie. */
   handling?: { offerRowId: string; from: string; to: string };
+  /** Sklep nie podaje terminu dostawy: czas wysyłki do wybrania ręcznie (from: obecny w Allegro, pusty gdy nieznany). */
+  manualHandling?: { offerRowId: string; from: string };
   /** Oferta, której link Amazon można podmienić z alertu (id wiersza offers). */
   relink?: string;
   /** Zakończona oferta, którą można wznowić (id wiersza offers). */
@@ -61,7 +63,7 @@ const ACTION_TYPES = new Set<AlertType>(['sync_problem', 'publish_error', 'out_o
 
 /** Alert czeka na decyzję lub naprawę. Marża z odrzuconą albo właśnie wysyłaną propozycją ma już decyzję. */
 export const needsAction = (a: Alert) =>
-  ACTION_TYPES.has(a.type) && !(a.type === 'low_margin' && ['rejected', 'sending'].includes(a.price?.proposal?.status ?? ''));
+  (ACTION_TYPES.has(a.type) || !!a.manualHandling) && !(a.type === 'low_margin' && ['rejected', 'sending'].includes(a.price?.proposal?.status ?? ''));
 
 export const ALERT_SORTS: [string, string][] = [['', 'Od najnowszych'], ['oldest', 'Od najstarszych'], ['severity', 'Najważniejsze'], ['name', 'Nazwa produktu A–Z']];
 

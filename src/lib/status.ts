@@ -7,7 +7,7 @@ export const DRAFT_STATUS: Record<string, { label: string; tone: Tone; hint: str
   NEEDS_FIX: { label: 'Zwrócony do poprawy', tone: 'bad', hint: 'Popraw wskazane elementy' },
   APPROVED: { label: 'Zatwierdzony', tone: 'info', hint: 'Oferta zostanie utworzona w Allegro' },
   CREATING: { label: 'Tworzenie w Allegro…', tone: 'info', hint: 'Czekamy na potwierdzenie Allegro' },
-  CREATED_INACTIVE: { label: 'Utworzony w Allegro (nieaktywny)', tone: 'ok', hint: 'Aktywacja wymaga osobnej decyzji' },
+  CREATED_INACTIVE: { label: 'Utworzony w Allegro (nieaktywny)', tone: 'ok', hint: 'Allegro nie wystawiło oferty — kliknij „Wystaw w Allegro”' },
   PENDING_PUBLISH: { label: 'Aktywacja w toku', tone: 'info', hint: 'Czekamy na potwierdzenie Allegro' },
   ACTIVE: { label: 'Aktywna w Allegro', tone: 'ok', hint: '' },
   ERROR: { label: 'Błąd', tone: 'bad', hint: 'Sprawdź przyczynę i ponów' },

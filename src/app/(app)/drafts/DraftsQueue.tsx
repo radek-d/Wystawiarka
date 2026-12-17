@@ -261,13 +261,13 @@ export function DraftsQueue({
                           <Button size="sm" variant="outline" onClick={() => setReturning([r])}>Do poprawy</Button>
                         </>
                       )}
-                      {['APPROVED', 'CREATING', 'UNCERTAIN'].includes(r.status) && (
+                      {['APPROVED', 'CREATING', 'UNCERTAIN', 'CREATED_INACTIVE', 'PENDING_PUBLISH'].includes(r.status) && (
                         <Button size="sm" variant="outline" disabled={pending} onClick={() => start(async () => {
                           const x = await checkAllegroState(r.id);
                           setResults((p) => ({ ...p, [r.id]: x }));
-                          if (x.ok) toast.success(x.status === 'CREATED_INACTIVE' ? `Utworzono ofertę ${x.offerId} (nieaktywna)` : 'Allegro wciąż przetwarza ofertę');
+                          if (x.ok) toast.success(x.status === 'ACTIVE' ? `Oferta ${x.offerId} jest wystawiona` : 'Allegro wciąż wystawia ofertę — sprawdź za chwilę');
                           router.refresh();
-                        })}>{r.status === 'APPROVED' ? 'Utwórz w Allegro' : 'Sprawdź stan w Allegro'}</Button>
+                        })}>{['APPROVED', 'CREATED_INACTIVE'].includes(r.status) ? 'Wystaw w Allegro' : 'Sprawdź stan w Allegro'}</Button>
                       )}
                       {['DRAFT', 'NEEDS_FIX', 'ERROR'].includes(r.status) && (
                         <Link href={`/lister?draft=${r.id}`} className={buttonVariants({ size: 'sm', variant: 'outline' })}>Otwórz</Link>
@@ -324,7 +324,7 @@ export function DraftsQueue({
 
       <ConfirmDialog open={!!approving} onOpenChange={(o) => !o && setApproving(null)}
         title={approving && approving.length > 1 ? `Akceptacja szkiców (${approving.length})` : 'Akceptacja szkicu'}
-        description={`Po akceptacji oferty zostaną utworzone w Allegro na koncie ${account.name} jako nieaktywne. Aktywacja to osobna decyzja.`}
+        description={`Po akceptacji oferty zostaną utworzone w Allegro na koncie ${account.name} i od razu wystawione (aktywne).`}
         confirmLabel={`Akceptuj i utwórz na koncie ${account.name}`}
         onConfirm={async () => {
           const list = approving ?? [];

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  calculate, commissionFor, DEFAULT_THRESHOLDS, requiredMargin, suggestPrice, meetsThreshold, MIN_PROFIT_NET, type CommissionRule,
+  calculate, commissionFor, DEFAULT_THRESHOLDS, requiredMargin, suggestPrice, meetsThreshold, meetsExactly, stepDown99, MIN_PROFIT_NET, type CommissionRule,
 } from './pricingCalculator';
 
 const r2 = (x: number) => Math.round(x * 100) / 100;
@@ -91,21 +91,30 @@ describe('sugerowana cena ,99', () => {
   const rule: CommissionRule = { tiers: [{ fromGross: 0, ratePct: 10 }] };
   const commissionAt = (p: number) => commissionFor(p, rule);
 
-  it('99,99 nie spełnia progu → 100,99', () => {
+  it('99,99 nie spełnia progu, 100,99 tak → proponujemy 99,99 (…0,99 o złotówkę w dół, decyzja 17.12.2026)', () => {
     const s = suggestPrice({ purchaseGross: 54, commissionAt });
-    expect(s.ok && s.priceGross).toBe(100.99);
+    expect(s.ok && s.priceGross).toBe(99.99);
+    // Proponowana cena nie jest potem „poniżej progu”, więc alert marży nie wraca w kółko.
+    expect(s.ok && meetsThreshold(s.priceGross, s.result)).toBe(true);
+    expect(s.ok && meetsExactly(s.priceGross, s.result)).toBe(false);
+  });
+
+  it('stepDown99: tylko …0,99, także na granicach 500 i 1000 zł', () => {
+    expect([270.99, 271.99, 269.99, 500.99, 1000.99, 0.99].map((p) => stepDown99(p))).toEqual([269.99, 271.99, 269.99, 499.99, 999.99, 0.99]);
   });
 
   it('granica 500 zł: 499,99 wymaga 20%, 500,99 tylko 15%', () => {
+    // 500,99 spełnia 15%, więc proponujemy 499,99 (decyzja 17.12.2026) i ta cena nie jest potem „poniżej progu”.
     const s = suggestPrice({ purchaseGross: 290, commissionAt });
-    expect(s.ok && s.priceGross).toBe(500.99);
+    expect(s.ok && s.priceGross).toBe(499.99);
+    expect(s.ok && meetsThreshold(s.priceGross, s.result)).toBe(true);
   });
 
   it('granica 1000 zł', () => {
     // Zakup 650: przy 15% potrzeba ≥ ~1035 zł (999,99 nie wystarcza), od 1000 zł wystarcza 10%.
     const s = suggestPrice({ purchaseGross: 650, commissionAt });
-    expect(s.ok && s.priceGross).toBe(1000.99);
-    expect(s.ok && s.requiredMarginPct).toBe(10);
+    expect(s.ok && s.priceGross).toBe(999.99);
+    expect(s.ok && meetsThreshold(s.priceGross, s.result)).toBe(true);
   });
 
   it('własność: zawsze najniższa cena ,99 spełniająca próg', () => {

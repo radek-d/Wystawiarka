@@ -68,6 +68,49 @@ it('podaje linki Amazon tylko stronom Allegro i tylko dla numerów ofert', async
   expect(w.fetch).toHaveBeenCalledTimes(2);
 });
 
+it('zapisuje link Amazon tylko ze stron Allegro i tylko poprawny link do produktu', async () => {
+  const w = loadWorker();
+  const save = async (id: unknown, url: unknown, from = 'https://salescenter.allegro.com/orders') => {
+    let answer: unknown = 'brak odpowiedzi';
+    for (const h of w.handlers) h({ type: 'wystawiarka-save-link', id, url }, { id: 'ext', frameId: 0, url: from }, (r) => { answer = r; });
+    await vi.advanceTimersByTimeAsync(0);
+    return answer;
+  };
+  w.fetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true, url: URL_OK }) });
+  expect(await save('18044190725', URL_OK)).toEqual({ ok: true, url: URL_OK });
+  expect(w.fetch.mock.calls[0][0]).toBe('https://wystawiarka.vercel.app/api/extension/amazon-links');
+  expect(JSON.parse(w.fetch.mock.calls[0][1].body)).toEqual({ id: '18044190725', url: URL_OK });
+  w.fetch.mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ error: 'Oferta ma już link Amazon.' }) });
+  expect(await save('18044190725', URL_OK)).toEqual({ error: 'Oferta ma już link Amazon.' });
+  w.fetch.mockResolvedValueOnce({ ok: false, status: 401 });
+  expect(await save('18044190725', URL_OK)).toEqual({ error: 'Zaloguj się do Wystawiarki w tej przeglądarce' });
+  expect(await save('18044190725', 'https://example.com/dp/B0ABCDEFGH')).toBe('brak odpowiedzi');
+  expect(await save('18044190725', URL_OK, 'https://example.com/')).toBe('brak odpowiedzi');
+  expect(await save('1&x', URL_OK)).toBe('brak odpowiedzi');
+  expect(w.fetch).toHaveBeenCalledTimes(3);
+});
+
+it('„Odśwież cenę” z zamówień czyta kartę i wysyła do Wystawiarki tylko pola ceny i dostawy', async () => {
+  const w = loadWorker();
+  const ROW = '8fb84087-e9ae-44ad-bf07-962d488d89f1';
+  const refresh = async (row: unknown, url: unknown, from = 'https://salescenter.allegro.com/orders/1') => {
+    let answer: unknown = 'brak odpowiedzi';
+    for (const h of w.handlers) h({ type: 'wystawiarka-refresh-price', row, url }, { id: 'ext', frameId: 0, url: from }, (r) => { answer = r; });
+    await vi.advanceTimersByTimeAsync(30_000);
+    return answer;
+  };
+  w.sendMessage.mockResolvedValue({ title: 'Lampka', priceText: '59,99 zł', description: 'długi opis', photos: [{ preview: 'x' }], deliveryText: 'sobota, 19 grudnia', availabilityText: 'Na stanie' });
+  w.fetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true, price: 59.99 }) });
+  expect(await refresh(ROW, URL_OK)).toEqual({ ok: true, price: 59.99 });
+  const [url, init] = w.fetch.mock.calls[0];
+  expect(url).toBe('https://wystawiarka.vercel.app/api/amazon/refresh');
+  expect(JSON.parse(init.body)).toEqual({ offerId: ROW, product: { title: 'Lampka', priceText: '59,99 zł', deliveryText: 'sobota, 19 grudnia', availabilityText: 'Na stanie' } });
+  expect(await refresh('zly', URL_OK)).toBe('brak odpowiedzi');
+  expect(await refresh(ROW, 'https://example.com/dp/B0ABCDEFGH')).toBe('brak odpowiedzi');
+  expect(await refresh(ROW, URL_OK, 'https://example.com/')).toBe('brak odpowiedzi');
+  expect(w.fetch).toHaveBeenCalledTimes(1);
+});
+
 it('„Do koszyka” otwiera kartę produktu w oknie zamówień i prosi o kliknięcie tylko do pierwszej odpowiedzi', async () => {
   const w = loadWorker();
   const click = async (url: string, from = 'https://salescenter.allegro.com/orders') => {

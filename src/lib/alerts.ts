@@ -37,7 +37,8 @@ export type Alert = {
   resume?: string;
 };
 
-export type AlertFilter = { type?: string; sort?: string; state?: string };
+/** offer: numer oferty Allegro (alerty jednej oferty, np. z okienka otwartego przy zamówieniu). */
+export type AlertFilter = { type?: string; sort?: string; state?: string; offer?: string };
 
 /** Alert wyliczony z danych, bez stanu odczytu. */
 export type RawAlert = Omit<Alert, 'version' | 'read'> & { version?: string };
@@ -63,7 +64,7 @@ export const ALERT_SORTS: [string, string][] = [['', 'Od najnowszych'], ['oldest
 
 /** Filtr typu i odczytu oraz sortowanie (domyślnie od najnowszych). */
 export function filterAlerts(alerts: Alert[], f: AlertFilter): Alert[] {
-  const out = alerts.filter((a) => (!f.type || (f.type === ACTION_FILTER ? needsAction(a) : a.type === f.type)) && (f.state !== 'unread' || !a.read) && (f.state !== 'read' || a.read));
+  const out = alerts.filter((a) => (!f.type || (f.type === ACTION_FILTER ? needsAction(a) : a.type === f.type)) && (f.state !== 'unread' || !a.read) && (f.state !== 'read' || a.read) && (!f.offer || a.offerId === f.offer));
   const newest = (a: Alert, b: Alert) => Date.parse(b.at) - Date.parse(a.at);
   const by: Record<string, (a: Alert, b: Alert) => number> = {
     oldest: (a, b) => -newest(a, b),

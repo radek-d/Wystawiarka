@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approvalBlocker, asksAboutManualPrice, costChangeSettled, costIsStale, editBlocker, nextProposalStep, type ApprovalCheck, handlingBlocker, isUnavailable, priceAfterReturn, resumeBlocker } from './priceRules';
+import { amazonReadState, approvalBlocker, asksAboutManualPrice, costChangeSettled, UNAVAILABLE, costIsStale, editBlocker, nextProposalStep, type ApprovalCheck, handlingBlocker, isUnavailable, priceAfterReturn, resumeBlocker, unavailableOnCard } from './priceRules';
 
 const v = { current_price: '100.00', proposed_price: '129.99', purchase_gross: '70.00' };
 const now = { current_price: 100, proposed_price: 129.99, purchase_gross: 70, below: true };
@@ -94,6 +94,13 @@ it('handlingBlocker przepuszcza tylko zmianę, którą człowiek widział, ze ś
   expect(handlingBlocker({ ...c, readAt: null })).toContain('starszy');
 });
 
+it('unavailableOnCard: wczytana karta bez ceny to brak produktu, karta z ceną według tekstu dostępności', () => {
+  expect(unavailableOnCard(null, null)).toBe(true);
+  expect(unavailableOnCard(59.99, 'Obecnie niedostępny.')).toBe(true);
+  expect(unavailableOnCard(59.99, 'Tymczasowo brak w magazynie. Zamów teraz')).toBe(false);
+  expect(unavailableOnCard(59.99, null)).toBe(false);
+});
+
 it('isUnavailable rozpoznaje tylko potwierdzony brak produktu', () => {
   for (const t of ['Obecnie niedostępny. Nie wiemy, kiedy lub czy ten produkt będzie ponownie dostępny.', 'Aktualnie niedostępny', 'Currently unavailable.']) expect(isUnavailable(t)).toBe(true);
   for (const t of ['Dostępny', 'Zostało tylko 2 szt.', 'Tymczasowo brak w magazynie. Zamów teraz', '', null, undefined]) expect(isUnavailable(t)).toBe(false);
@@ -104,6 +111,15 @@ it('priceAfterReturn przywraca cenę sprzed blokady, ale nie poniżej najniższe
   expect(priceAfterReturn(null, 189.99)).toBe(189.99);
   expect(priceAfterReturn(9999.99, 189.99)).toBe(189.99);
   expect(priceAfterReturn(169.99, null)).toBe(169.99);
+});
+
+it('amazonReadState: niedostępny, nieudany odczyt i dostawa tylko z udanego odczytu', () => {
+  const base = { delivery_date: '2026-12-19', price_read_at: '2026-12-16T07:00:00Z', checked_at: '2026-12-16T07:00:00Z', error: null };
+  expect(amazonReadState(base)).toEqual({ status: 'ok', delivery: '2026-12-19', readAt: base.price_read_at });
+  expect(amazonReadState({ ...base, error: UNAVAILABLE, checked_at: '2026-12-16T13:00:00Z' })).toMatchObject({ status: 'unavailable', delivery: null });
+  expect(amazonReadState({ ...base, error: 'Nie odczytano ceny', checked_at: '2026-12-16T13:00:00Z' })).toMatchObject({ status: 'error', delivery: null });
+  expect(amazonReadState({ ...base, error: 'stary błąd', checked_at: '2026-12-16T06:00:00Z' })?.status).toBe('ok');
+  expect(amazonReadState({ delivery_date: null, price_read_at: null, checked_at: null, error: null })).toBeNull();
 });
 
 it('costChangeSettled zamyka alert o koszcie, gdy cena w Allegro jest już dobra', () => {

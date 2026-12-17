@@ -133,14 +133,36 @@ export type Suggestion =
 /** Domyślny minimalny zarobek na czysto na sztuce (decyzja szefostwa 2026-12-10); bieżąca wartość jest w ustawieniach cen. */
 export const MIN_PROFIT_NET = 10;
 
-/** Zgodność z progiem: rzeczywista marża (pełna precyzja) ≥ próg dla przedziału tej ceny i zarobek na czysto ≥ minimum. */
+// Wzrost zarobku na czysto przy cenie wyższej o 1 zł brutto: (2/1,23 − 1) × 0,88, bez zmiany prowizji.
+const PROFIT_PER_PLN = (2 / 1.23 - 1) * 0.88;
+
+/**
+ * Zgodność z progiem: rzeczywista marża (pełna precyzja) ≥ próg dla przedziału tej ceny i zarobek na czysto ≥ minimum.
+ * Cena …9,99 przechodzi też wtedy, gdy próg spełnia cena o 1 zł wyższa (…0,99): zamiast 270,99 zł proponujemy 269,99 zł (decyzja Tomka 17.12.2026).
+ */
 export function meetsThreshold(priceGross: number, result: Pick<CalcResult, 'marginPct' | 'profitNet'>, thresholds = DEFAULT_THRESHOLDS, minProfitNet = MIN_PROFIT_NET) {
-  return result.marginPct !== null && result.marginPct >= requiredMargin(priceGross, thresholds) - 1e-9
-    && result.profitNet >= minProfitNet - 1e-9;
+  if (meetsExactly(priceGross, result, thresholds, minProfitNet)) return true;
+  if (result.marginPct === null || Math.round(priceGross * 100) % 1000 !== 999) return false;
+  // shortcut: zarobek przy …0,99 szacowany bez wzrostu prowizji (zawyżony o grosze, a przy skoku prowizji o więcej), bo tu nie znamy prowizji dla innej ceny;
+  // dzięki temu każda proponowana cena …9,99 przechodzi tę kontrolę. Dokładnie wymagałoby prowizji kategorii we wszystkich listach.
+  const up = result.profitNet + PROFIT_PER_PLN;
+  // Próg ceny o 1 zł wyższej: 499,99 przechodzi, gdy 500,99 spełnia 15%, a 999,99, gdy 1000,99 spełnia 10%.
+  return meetsExactly(priceGross + 1, { marginPct: (up / (priceGross + 1)) * 100, profitNet: up }, thresholds, minProfitNet);
+}
+
+/** Próg bez reguły …9,99: marża ≥ próg przedziału tej ceny i zarobek ≥ minimum. */
+export function meetsExactly(priceGross: number, result: Pick<CalcResult, 'marginPct' | 'profitNet'>, thresholds = DEFAULT_THRESHOLDS, minProfitNet = MIN_PROFIT_NET) {
+  return result.marginPct !== null && result.marginPct >= requiredMargin(priceGross, thresholds) - 1e-9 && result.profitNet >= minProfitNet - 1e-9;
+}
+
+/** Cena …0,99 o złotówkę w dół, do …9,99 (270,99 → 269,99, także 500,99 → 499,99 i 1000,99 → 999,99). Inne ceny bez zmian. */
+export function stepDown99(priceGross: number): number {
+  const lower = Math.round((priceGross - 1) * 100) / 100;
+  return Math.round(priceGross * 100) % 1000 === 99 && lower > 0 ? lower : priceGross;
 }
 
 /**
- * Najniższa cena z końcówką ,99 spełniająca próg własnego przedziału i minimalny zarobek na czysto.
+ * Najniższa cena z końcówką ,99 spełniająca próg własnego przedziału i minimalny zarobek na czysto, a gdy wypada na …0,99, o złotówkę niżej (stepDown99).
  * Sprawdza każdą kandydatkę po kolei, więc granice przedziałów marży i prowizji są uwzględnione.
  */
 export function suggestPrice(input: SuggestInput): Suggestion {
@@ -157,8 +179,12 @@ export function suggestPrice(input: SuggestInput): Suggestion {
       commissionGross: commission,
       deliveryFeeGross: input.deliveryFeeGross,
     });
-    if (meetsThreshold(price, result, thresholds)) {
-      return { ok: true, priceGross: price, commissionGross: commission, result, requiredMarginPct: requiredMargin(price, thresholds) };
+    if (meetsExactly(price, result, thresholds)) {
+      const lower = stepDown99(price);
+      if (lower === price) return { ok: true, priceGross: price, commissionGross: commission, result, requiredMarginPct: requiredMargin(price, thresholds) };
+      const c = input.commissionAt(lower);
+      if (c === null) return { ok: false, reason: 'NO_COMMISSION' };
+      return { ok: true, priceGross: lower, commissionGross: c, result: calculate({ saleGross: lower, purchaseGross: input.purchaseGross, commissionGross: c, deliveryFeeGross: input.deliveryFeeGross }), requiredMarginPct: requiredMargin(lower, thresholds) };
     }
   }
   return { ok: false, reason: 'NOT_FOUND' };

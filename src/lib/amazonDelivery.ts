@@ -43,13 +43,40 @@ export const daysBetween = (a: string, b: string) => Math.round(Math.abs(Date.pa
 // Wartości czasu wysyłki, które przyjmuje Allegro (jak w ustawieniach konta).
 const ALLEGRO_HANDLING_HOURS = [24, 48, 72, 96, 120, 168, 240, 336, 504];
 
+// Dostawa Smart po nadaniu: 1 dzień roboczy.
+const TRANSIT_WORKDAYS = 1;
+
+/** Dzień ustawowo wolny w Polsce (RRRR-MM-DD): stałe daty, Wigilia od 2025, poniedziałek wielkanocny i Boże Ciało. */
+export function isPolishHoliday(iso: string): boolean {
+  if (['01-01', '01-06', '05-01', '05-03', '08-15', '11-01', '11-11', '12-24', '12-25', '12-26'].includes(iso.slice(5))) return true;
+  // Wielkanoc (algorytm Meeusa/Jonesa/Butchera).
+  const y = Number(iso.slice(0, 4));
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const easter = Date.UTC(y, Math.floor((h + l - 7 * m + 114) / 31) - 1, ((h + l - 7 * m + 114) % 31) + 1);
+  const t = Date.parse(iso);
+  return t === easter + 86_400_000 || t === easter + 60 * 86_400_000;
+}
+
+/** Dni robocze (bez weekendów i świąt) po dniu from, aż do dnia to włącznie. */
+function workdaysBetween(from: string, to: string): number {
+  let n = 0;
+  for (let t = Date.parse(from) + 86_400_000; t <= Date.parse(to); t += 86_400_000) {
+    const iso = new Date(t).toISOString().slice(0, 10);
+    const day = new Date(t).getUTCDay();
+    if (day !== 0 && day !== 6 && !isPolishHoliday(iso)) n++;
+  }
+  return n;
+}
+
 /**
- * Czas wysyłki Allegro z terminu dostawy Amazona (decyzja Tomka 11.12.2026): dostawa za 1–2 dni → 1 dzień,
- * za 3 dni → 2 dni, za 4 i więcej → tyle samo dni (najbliższa wartość Allegro w górę, najwyżej 21 dni).
+ * Czas wysyłki Allegro, przy którym data dostawy w Allegro wypada w dniu dostawy z Amazona (decyzja Tomka 17.12.2026,
+ * zastępuje liczenie tej samej liczby dni z 11.12.2026). Allegro liczy czas wysyłki w dniach roboczych, a po nadaniu
+ * dochodzi 1 dzień roboczy przesyłki. Najmniej 1 dzień; między wartościami Allegro (7, 10, 14, 21 dni) w górę,
+ * żeby Allegro nie obiecało dostawy przed Amazonem.
  */
 export function handlingTimeFor(deliveryDate: string, readAt: string): string {
-  const days = daysBetween(warsawDate(readAt), deliveryDate);
-  const wanted = days <= 2 ? 1 : days === 3 ? 2 : days;
+  const wanted = Math.max(1, workdaysBetween(warsawDate(readAt), deliveryDate) - TRANSIT_WORKDAYS);
   const hours = ALLEGRO_HANDLING_HOURS.find((h) => h >= wanted * 24) ?? ALLEGRO_HANDLING_HOURS.at(-1)!;
   return `PT${hours}H`;
 }

@@ -29,8 +29,20 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 
 // ---------- Linki Amazon przy zamówieniach Allegro ----------
 
+const PANEL = 'https://wystawiarka.vercel.app'
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id || !/^https:\/\/(?:salescenter\.allegro\.com|allegro\.pl)\//.test(sender.url || '')) return
+  if (message.type === 'wystawiarka-refresh-price') {
+    if (!/^[0-9a-f-]{36}$/.test(message.row) || !amazonLinks.strictPage(message.url)) return
+    refreshPrice(message.row, message.url).then(reply, () => reply({ error: 'Brak połączenia z Wystawiarką' }))
+    return true
+  }
+  if (message.type === 'wystawiarka-open-alerts') {
+    if (!/^\d{8,14}$/.test(message.id)) return
+    chrome.windows.create({ url: PANEL + '/alerts?offer=' + message.id, type: 'popup', width: 1100, height: 850 }).then(() => reply({ ok: true }), () => reply(null))
+    return true
+  }
   if (message.type === 'wystawiarka-to-cart') {
     addToCart(message.url, sender.tab?.windowId).then(reply, error => reply({ error: error.message }))
     return true
@@ -41,9 +53,41 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   return true
 })
 
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (message.type !== 'wystawiarka-save-link' || sender.id !== chrome.runtime.id ||
+      !/^https:\/\/(?:salescenter\.allegro\.com|allegro\.pl)\//.test(sender.url || '') ||
+      !/^\d{8,14}$/.test(message.id) || !amazonLinks.strictPage(message.url)) return
+  saveLink(message.id, message.url).then(reply, () => reply({ error: 'Brak połączenia z Wystawiarką' }))
+  return true
+})
+
+/** Odczyt ceny i dostawy z amazon.pl dla jednej oferty teraz, jak „Odśwież” w rejestrze: Wystawiarka przelicza marżę i tworzy alerty, Allegro się nie zmienia. */
+async function refreshPrice(row, url) {
+  let body
+  try {
+    const p = await enqueueImport(() => importProduct(url))
+    // Tylko pola potrzebne do ceny i dostawy.
+    body = { offerId: row, product: { title: p.title, priceText: p.priceText, url: p.url, asin: p.asin, deliveryText: p.deliveryText, availabilityText: p.availabilityText } }
+  } catch (error) {
+    body = { offerId: row, error: String(error?.message || 'Błąd odczytu amazon.pl').slice(0, 500) }
+  }
+  const response = await fetch(PANEL + '/api/amazon/refresh', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) })
+  if (response.status === 401) return { error: 'Zaloguj się do Wystawiarki w tej przeglądarce' }
+  const answer = await response.json().catch(() => null)
+  return response.ok && answer ? answer : { error: answer?.error ?? 'Wystawiarka nie zapisała odczytu' }
+}
+
+/** Dopisuje link Amazon do oferty w Wystawiarce (nic nie zmienia w Allegro). */
+async function saveLink(id, url) {
+  const response = await fetch(PANEL + '/api/extension/amazon-links', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, url }), signal: AbortSignal.timeout(20000) })
+  if (response.status === 401) return { error: 'Zaloguj się do Wystawiarki w tej przeglądarce' }
+  const answer = await response.json().catch(() => null)
+  return response.ok ? answer : { error: answer?.error ?? 'Wystawiarka nie zapisała linku' }
+}
+
 /** Sesja to zwykłe logowanie do Wystawiarki w tej przeglądarce; RLS zwraca tylko oferty kont tej osoby. */
 async function offerLinks(ids) {
-  const response = await fetch('https://wystawiarka.vercel.app/api/extension/amazon-links?ids=' + ids.join(','), { credentials: 'include', signal: AbortSignal.timeout(20000) })
+  const response = await fetch(PANEL + '/api/extension/amazon-links?ids=' + ids.join(','), { credentials: 'include', signal: AbortSignal.timeout(20000) })
   if (response.status === 401) return { loggedOut: true }
   return response.ok ? response.json() : null
 }

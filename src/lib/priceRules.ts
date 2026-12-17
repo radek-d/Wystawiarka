@@ -40,6 +40,20 @@ export const UNAVAILABLE_PRICE = 4999.99;
 export const UNAVAILABLE = 'Produkt niedostępny na amazon.pl';
 export const isUnavailable = (availabilityText: string | null | undefined) => /(obecnie|aktualnie) niedostępn|currently unavailable/i.test(availabilityText ?? '');
 
+/**
+ * Niedostępny na amazon.pl: tekst „Obecnie niedostępny” albo karta wczytana (z tytułem), ale bez żadnej ceny, także w „Wszystkie opcje zakupu”
+ * (decyzja Tomka 17.12.2026). Karta, która się nie wczytała, to błąd odczytu, a nie brak produktu.
+ */
+export const unavailableOnCard = (price: number | null, availabilityText: string | null | undefined) => isUnavailable(availabilityText) || price == null;
+
+/** Stan ostatniego odczytu amazon.pl dla wtyczki przy zamówieniach: dostępność i termin dostawy z chwili odczytu. */
+export function amazonReadState(r: { delivery_date: string | null; price_read_at: string | null; checked_at: string | null; error: string | null }) {
+  if (r.error === UNAVAILABLE) return { status: 'unavailable' as const, delivery: null, readAt: r.checked_at };
+  if (r.error && r.checked_at && (!r.price_read_at || Date.parse(r.checked_at) > Date.parse(r.price_read_at))) return { status: 'error' as const, delivery: null, readAt: r.checked_at };
+  if (r.price_read_at) return { status: 'ok' as const, delivery: r.delivery_date, readAt: r.price_read_at };
+  return null;
+}
+
 /** Cena po powrocie produktu na Amazon: ta sprzed blokady, a gdy przy nowym koszcie jest za niska, najniższa dobra. */
 export function priceAfterReturn(before: number | null, suggested: number | null): number | null {
   if (before == null || before >= UNAVAILABLE_PRICE) return suggested;

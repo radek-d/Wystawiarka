@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { daysBetween, handlingTimeFor, legacyHandling, parseDeliveryDate } from './amazonDelivery';
+import { daysBetween, handlingTimeFor, isPolishHoliday, legacyHandling, parseDeliveryDate } from './amazonDelivery';
 
 const READ = '2026-12-11T10:00:00Z';
 
@@ -24,20 +24,31 @@ describe('parseDeliveryDate', () => {
 });
 
 describe('handlingTimeFor', () => {
-  it('1–2 dni → 1 dzień, 3 → 2 dni, 4+ → tyle samo (najbliższa wartość Allegro w górę)', () => {
+  it('ta sama data dostawy co na Amazonie: dni robocze do dostawy minus 1 dzień przesyłki, najmniej 1', () => {
+    // Odczyt w piątek 11.12: dostawa w weekend albo w poniedziałek → 1 dzień.
     expect(handlingTimeFor('2026-12-11', READ)).toBe('PT24H');
-    expect(handlingTimeFor('2026-12-12', READ)).toBe('PT24H');
     expect(handlingTimeFor('2026-12-13', READ)).toBe('PT24H');
-    expect(handlingTimeFor('2026-12-14', READ)).toBe('PT48H');
-    expect(handlingTimeFor('2026-12-15', READ)).toBe('PT96H');
-    expect(handlingTimeFor('2026-12-17', READ)).toBe('PT168H');
+    expect(handlingTimeFor('2026-12-14', READ)).toBe('PT24H');
+    // Wtorek: wysyłka w poniedziałek, dostawa we wtorek.
+    expect(handlingTimeFor('2026-12-15', READ)).toBe('PT24H');
+    // Czwartek 17.12: 4 dni robocze → 3 dni wysyłki.
+    expect(handlingTimeFor('2026-12-17', READ)).toBe('PT72H');
+    // Przez święta: 21.12 → 28.12 to tylko 22, 23 i 28 grudnia → 2 dni.
+    expect(handlingTimeFor('2026-12-28', '2026-12-21T08:00:00Z')).toBe('PT48H');
+    // Poniedziałek 21.12: 6 dni roboczych → 5 dni. Wtorek 22.12: 6 dni wysyłki nie ma w Allegro → 7.
+    expect(handlingTimeFor('2026-12-21', READ)).toBe('PT120H');
+    expect(handlingTimeFor('2026-12-22', READ)).toBe('PT168H');
     expect(handlingTimeFor('2027-02-11', READ)).toBe('PT504H');
+  });
+
+  it('święta: Wielkanoc 2027 to 28 marca', () => {
+    expect([isPolishHoliday('2027-03-29'), isPolishHoliday('2027-05-27'), isPolishHoliday('2027-03-30'), isPolishHoliday('2026-12-24')]).toEqual([true, true, false, true]);
   });
 });
 
 it('legacyHandling liczy od ostatniego udanego odczytu, a po błędzie nic nie proponuje', () => {
   const x = { delivery_date: '2026-12-14', price_read_at: READ, error: null };
-  expect(legacyHandling(x)).toBe('PT48H');
+  expect(legacyHandling(x)).toBe('PT24H');
   expect(legacyHandling({ ...x, error: 'Nie odczytano ceny' })).toBeNull();
   expect(legacyHandling({ ...x, delivery_date: null })).toBeNull();
 });

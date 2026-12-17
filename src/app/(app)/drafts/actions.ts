@@ -15,7 +15,7 @@ import { ExtensionAmazonPayloadSchema, normalizeAmazonUrl, normalizeExtensionPro
 import { OfferContentSchema, validateOfferContent, type OfferContent, type ProductFacts } from '@/lib/offerContent';
 import { recordOfferAmazon } from '@/lib/offerAmazonSync';
 import { calculationSnapshot, type CalculationSnapshot } from '@/lib/pricingServer';
-import { isUnavailable } from '@/lib/priceRules';
+import { unavailableOnCard } from '@/lib/priceRules';
 import { ConfigError, HttpError, requireSession, supabaseAdmin, supabaseServer } from '@/lib/supabase';
 
 const Items = z.array(z.object({ id: z.uuid(), updatedAt: z.string(), price: z.number() })).min(1).max(50);
@@ -544,7 +544,7 @@ export async function saveOfferAmazonRead(input: z.input<typeof SaveOfferAmazonI
     const raw = ExtensionAmazonPayloadSchema.safeParse(parsed.product);
     if (!raw.success) return await recordOfferAmazon(offer.id, { price: null, currency: null, error: 'Wtyczka zwróciła niepełne dane karty' });
     const p = normalizeExtensionProduct(raw.data, link);
-    return await recordOfferAmazon(offer.id, { price: p.price, currency: p.currency, deliveryText: p.deliveryText, unavailable: isUnavailable(raw.data.availabilityText) });
+    return await recordOfferAmazon(offer.id, { price: p.price, currency: p.currency, deliveryText: p.deliveryText, unavailable: unavailableOnCard(p.price, raw.data.availabilityText) });
   } catch (e) {
     return { ok: false as const, error: message(e) };
   }

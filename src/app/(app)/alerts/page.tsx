@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { getWorkspace } from '@/lib/accounts';
 import { ACTION_FILTER, ALERT_SORTS, ALERT_TYPES, filterAlerts, needsAction, type AlertFilter, type AlertType } from '@/lib/alerts';
 import { loadAlerts } from '@/lib/alertsServer';
+import { supabaseServer } from '@/lib/supabase';
 import { EmptyState } from '@/components/common';
 import { AutoSubmit } from '@/components/AutoSubmit';
 import { AlertsList } from './AlertsList';
@@ -11,9 +12,13 @@ export const metadata: Metadata = { title: 'Alerty' };
 const select = 'h-9 rounded-lg border border-input bg-background px-3 text-sm';
 
 export default async function AlertsPage({ searchParams }: { searchParams: Promise<AlertFilter> }) {
-  const { current } = await getWorkspace();
-  if (!current) return <EmptyState title="Brak konta Allegro" />;
+  const ws = await getWorkspace();
   const filter = await searchParams;
+  if (filter.offer && !/^\d{8,14}$/.test(filter.offer)) filter.offer = undefined;
+  // Alerty jednej oferty pokazujemy na jej koncie, bez zmiany konta wybranego w przełączniku (RLS: tylko konta tej osoby).
+  const offerAccount = filter.offer ? (await (await supabaseServer()).from('offers').select('allegro_account_id').eq('allegro_offer_id', filter.offer).maybeSingle()).data?.allegro_account_id : null;
+  const current = ws.accounts.find((a) => a.id === offerAccount) ?? ws.current;
+  if (!current) return <EmptyState title="Brak konta Allegro" />;
   const all = await loadAlerts(current.id).catch((e) => { console.error(e instanceof Error ? e.message : e); return null; });
   if (!all) return <EmptyState title="Nie udało się wczytać alertów">Strona spróbuje ponownie sama w ciągu 2 minut.</EmptyState>;
   const rows = filterAlerts(all, filter);
@@ -30,6 +35,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Promi
       </div>
       <section className="overflow-hidden rounded-2xl border bg-card shadow-xs">
         <form key={`${filter.state ?? ''}|${filter.type ?? ''}|${filter.sort ?? ''}`} className="flex flex-wrap items-center gap-2 p-5">
+          {filter.offer && <><input type="hidden" name="offer" value={filter.offer} /><span className="text-sm">Oferta AL {filter.offer} · <a href="/alerts" className="underline">pokaż wszystkie</a></span></>}
           <AutoSubmit name="type" defaultValue={filter.type ?? ''} label="Typ alertu" className={select}
             options={[['', `Wszystkie typy (${all.length})`], [ACTION_FILTER, `Wymaga akcji (${all.filter(needsAction).length})`], ...Object.entries(ALERT_TYPES).map(([k, v]) => [k, `${v.label} (${counts.get(k as AlertType) ?? 0})`] as [string, string])]} />
           <AutoSubmit name="state" defaultValue={filter.state ?? ''} label="Stan odczytu" className={select}

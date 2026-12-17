@@ -40,13 +40,13 @@ describe('lowestPrice99 — najniższa cena ,99 przy prowizji z Allegro', () => 
   });
 
   it('wokół 499,99/500,99 i 999,99/1000,99 wybiera niższy próg przedziału, gdy się opłaca', async () => {
-    // Zakup tuż pod granicą: 20% marży do 499,99 nieosiągalne, 15% od 500,00 tak → 500,99.
+    // Zakup tuż pod granicą: 20% marży do 499,99 nieosiągalne, 15% od 500,00 tak → 500,99, proponowane jako 499,99 (decyzja 17.12.2026).
     const { s: s500, oracle: o500 } = await search(300, flat);
-    expect(o500.ok && o500.priceGross).toBe(500.99);
-    expect(s500?.priceGross).toBe(500.99);
+    expect(o500.ok && o500.priceGross).toBe(499.99);
+    expect(s500?.priceGross).toBe(499.99);
     const { s: s1000, oracle: o1000 } = await search(700, flat);
-    expect(o1000.ok && o1000.priceGross).toBe(1000.99);
-    expect(s1000?.priceGross).toBe(1000.99);
+    expect(o1000.ok && o1000.priceGross).toBe(999.99);
+    expect(s1000?.priceGross).toBe(999.99);
   });
 
   it('przy prowizji liniowej wystarcza kilkanaście zapytań', async () => {

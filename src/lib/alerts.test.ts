@@ -20,6 +20,11 @@ describe('withReads', () => {
     expect(filterAlerts(two, { state: 'unread' }).map((x) => x.id)).toEqual(['omargin:1']);
     expect(filterAlerts(two, { state: 'read' }).map((x) => x.id)).toEqual(['b']);
   });
+
+  it('filtr jednej oferty (okienko otwarte przy zamówieniu)', () => {
+    const two = withReads([raw, { ...raw, id: 'b', offerId: '18418350460' }], []);
+    expect(filterAlerts(two, { offer: '18418350460' }).map((x) => x.id)).toEqual(['b']);
+  });
 });
 
 describe('filterAlerts', () => {

@@ -121,9 +121,13 @@ export async function runAiJob<T extends z.ZodType>(o: RunOpts<T>): Promise<{ ou
 // ---------- Generowanie treści oferty ----------
 
 let rules: string | null = null;
-/** Zasady z message.txt (oryginalny prompt ofert, w katalogu projektu). */
+/** Zmiany zasad po decyzjach Tomka; message.txt zostaje oryginałem, więc dopisujemy je na końcu jako ważniejsze. */
+const RULE_CHANGES = `
+ZMIANA ZASAD (decyzja z 17.12.2026), ważniejsza niż powyższe punkty o marce: marki (np. Barbie) nigdy nie umieszczaj w tytule. W opisie (sekcje korzyści, FAQ, zawartość opakowania) marka może się pojawić, gdy pomaga opisać produkt, np. zgodność z akcesoriami tej marki. Nie dodawaj w specyfikacji pozycji „Marka”.`;
+
+/** Zasady z message.txt (oryginalny prompt ofert, w katalogu projektu) z późniejszymi zmianami. */
 export async function offerRules() {
-  rules ??= await readFile(path.join(process.cwd(), 'message.txt'), 'utf8');
+  rules ??= (await readFile(path.join(process.cwd(), 'message.txt'), 'utf8')) + RULE_CHANGES;
   return rules;
 }
 
@@ -147,7 +151,7 @@ FORMAT ODPOWIEDZI W TEJ APLIKACJI
 Zamiast bloków writing zwróć pola strukturalne zgodne ze schematem:
 - title: tytuł (bez gwiazdek). Nigdy nie używaj w nim słowa ZESTAW w żadnej odmianie ani słów HIT, BESTSELLER, PROMOCJA, NOWOŚĆ, SUPER, MEGA, IDEALNY, także gdy są w nazwie z karty produktu. Zacznij od samego produktu i podaj liczbę sztuk: zamiast „ZESTAW FIGUREK 12 SZTUK” napisz „FIGURKI 12 SZTUK”;
 - benefits: dokładnie 4 sekcje w kolejności z zasad; heading z jednym emoji i WIELKIMI LITERAMI, bez gwiazdek; body min. 3 zdania;
-- specification: pary nazwa/wartość wyłącznie potwierdzone źródłem (bez gwiazdek); nigdy nie podawaj nazwy marki (marka oferty to zawsze „bez marki”, a stan produktu to zawsze „Nowy”);
+- specification: pary nazwa/wartość wyłącznie potwierdzone źródłem (bez gwiazdek); bez pozycji „Marka” (parametr marki w Allegro to zawsze „bez marki”, a stan produktu to zawsze „Nowy”);
 - packageContents: elementy zawartości opakowania, tylko gdy źródło je podaje, inaczej pusta lista;
 - faq: maksymalnie 3 pary pytanie/odpowiedź, bez numeracji.
 Gdy danych jest za mało na rzetelną ofertę, ustaw status "insufficient_data", opisz braki w polu missing i zostaw pozostałe pola puste.

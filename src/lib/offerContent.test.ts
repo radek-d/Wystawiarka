@@ -83,9 +83,16 @@ describe('walidacja treści', () => {
     c.benefits[1].body = 'Jedno zdanie. Drugie.';
     expect(validateOfferContent(c).map((i) => i.field)).toContain('benefits.1');
   });
+  it('marka w opisie jest dozwolona, w tytule nie', () => {
+    const c = base();
+    c.faq[0].answer = 'Lalka pasuje do akcesoriów Barbie. Ubranka można wymieniać.';
+    expect(validateOfferContent(c, { brand: 'Barbie' })).toEqual([]);
+    c.title = 'LALKA BARBIE SYRENKA';
+    expect(validateOfferContent(c, { brand: 'Barbie' })).toEqual([{ field: 'title', message: 'Tytuł zawiera markę „Barbie” (w opisie może zostać)' }]);
+  });
   it('blokuje markę, Amazon, słowo ZESTAW i małe litery w tytule', () => {
     const c = base();
-    c.title = 'Zestaw wykrywacz';
+    c.title = 'Zestaw wykrywacz Acme';
     c.faq[0].answer = 'Kupione na Amazon, marka Acme.';
     const fields = validateOfferContent(c, { brand: 'Acme' }).map((i) => i.message);
     expect(fields.join('|')).toMatch(/wielkimi/);

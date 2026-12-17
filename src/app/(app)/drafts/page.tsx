@@ -80,6 +80,7 @@ export default async function DraftsPage() {
       missing,
       offerId: d.allegro_offer_id,
       lastError: d.last_error,
+      catalogMatch: ((d.source_data as { catalogMatch?: { kind: 'ean' | 'photos' | 'new'; text: string } } | null)?.catalogMatch) ?? null,
       updatedAt: d.updated_at,
       author: author?.full_name || author?.email || '—',
       amazonUrl: d.amazon_url,

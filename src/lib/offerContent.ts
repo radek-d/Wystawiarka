@@ -72,8 +72,9 @@ export function validateOfferContent(c: OfferContent, opts: { brand?: string | n
   if (/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(all)) {
     issues.push({ field: 'content', message: 'Treść zawiera adres e-mail' });
   }
-  if (opts.brand && opts.brand.trim().length > 1 && all.toLowerCase().includes(opts.brand.trim().toLowerCase())) {
-    issues.push({ field: 'content', message: `Treść zawiera markę „${opts.brand}”` });
+  // Marka (np. Barbie) może być w opisie, ale nie w tytule (decyzja Tomka z 17.12.2026).
+  if (opts.brand && opts.brand.trim().length > 1 && title.toLowerCase().includes(opts.brand.trim().toLowerCase())) {
+    issues.push({ field: 'title', message: `Tytuł zawiera markę „${opts.brand}” (w opisie może zostać)` });
   }
   return issues;
 }
@@ -171,7 +172,7 @@ export function unverifiedNumbers(c: OfferContent, f: ProductFacts): Issue[] {
 export function factsToText(f: ProductFacts): string {
   const parts = [
     f.title && `Nazwa z karty produktu: ${f.title}`,
-    f.brand && `Marka (nie używać w ofercie): ${f.brand}`,
+    f.brand && `Marka (nie używać w tytule, w opisie wolno): ${f.brand}`,
     f.bullets?.length && `Cechy:\n${f.bullets.map((b) => `- ${b}`).join('\n')}`,
     f.description && `Opis:\n${f.description}`,
     f.specs?.length && `Parametry:\n${f.specs.map((s) => `- ${s.name}: ${s.value}`).join('\n')}`,

@@ -33,6 +33,8 @@ export type QueueRow = {
   missing: string[];
   offerId: string | null;
   lastError: string | null;
+  /** Z jakim produktem katalogu i po czym Allegro połączyło utworzoną ofertę (ten sam EAN, zdjęcia, nowy produkt). */
+  catalogMatch: { kind: 'ean' | 'photos' | 'new'; text: string } | null;
   updatedAt: string;
   author: string;
   amazonUrl: string | null;
@@ -232,6 +234,7 @@ export function DraftsQueue({
                       {r.missing.length > 0 && <p className="text-xs text-warn">Brakuje: {r.missing.join(', ')}</p>}
                       {r.eanConflict && !res?.error && !r.lastError && <p role="alert" className="text-xs text-bad">{r.eanConflict}</p>}
                       {(res?.error || r.lastError) && <p role="alert" className="text-xs text-bad">{res?.error ?? r.lastError}</p>}
+                      {r.catalogMatch && <p className={`text-xs ${r.catalogMatch.kind === 'photos' ? 'text-warn' : 'text-muted-foreground'}`}>Katalog Allegro: {r.catalogMatch.text}</p>}
                       {!res?.error && DRAFT_STATUS[r.status]?.hint && <p className="text-xs text-muted-foreground">Następny krok: {DRAFT_STATUS[r.status].hint}</p>}
                     </div>
                     <div className="flex flex-wrap gap-1.5">

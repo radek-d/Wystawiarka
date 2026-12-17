@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { allegro, AllegroError, categoryParameters, commissionPreview, hosts, uploadImage, type AllegroAccountRow } from '@/lib/allegroClient';
 import { enforceFixedParameters, extractEanFromParams, toAllegroParameters, type ParamValue } from '@/lib/allegroParams';
 import { draftChecks } from '@/lib/draftChecks';
-import { catalogErrorText, eanConflictText } from '@/lib/eanCatalog';
+import { catalogErrorText, eanConflictText, matchedProductId, matchKind, matchText, type MatchedProduct } from '@/lib/eanCatalog';
 import { buildAllegroDescription, validateOfferContent, type OfferContent } from '@/lib/offerContent';
 import { calculate, DEFAULT_THRESHOLDS, formatPct, meetsThreshold, MIN_PROFIT_NET, requiredMargin, type MarginThreshold } from '@/lib/pricingCalculator';
 import type { CalculationSnapshot } from '@/lib/pricingServer';
@@ -117,6 +117,40 @@ async function activateOffer(accountId: string, offerId: string, current: string
   return { status: 'PENDING_PUBLISH', error: null };
 }
 
+/** Produkt z katalogu Allegro (tylko odczyt): nazwa, kategoria i kody EAN, żeby ustalić, po czym Allegro połączyło ofertę. */
+async function catalogProduct(accountId: string, id: string): Promise<MatchedProduct | null> {
+  try {
+    const { data: p } = await allegro<{ id: string; name: string; category?: { path?: { name: string }[] };
+      parameters?: { id: string; name: string; values?: string[] | null }[] }>(accountId, `/sale/products/${encodeURIComponent(id)}`, { query: { language: 'pl-PL' } });
+    const gtins = (p.parameters ?? []).filter((x) => x.id === '225693' || /EAN|GTIN/i.test(x.name)).flatMap((x) => x.values ?? []);
+    return { id: p.id, name: p.name, category: p.category?.path?.at(-1)?.name ?? '', gtins };
+  } catch {
+    return null;
+  }
+}
+
+/** Komunikat odmowy katalogowej: gdy Allegro podało rozpoznany produkt, sprawdzamy, czy połączyło po EAN, czy po zdjęciach. */
+async function catalogMessage(accountId: string, details: unknown, ean: string) {
+  const id = matchedProductId(details);
+  return catalogErrorText(details, ean, id ? await catalogProduct(accountId, id) : null);
+}
+
+/** Po utworzeniu oferty zapamiętuje w szkicu, z jakim produktem i po czym Allegro ją połączyło (błąd odczytu nie przerywa wystawiania). */
+async function recordCatalogMatch(admin: Admin, d: Draft, offerId: string) {
+  try {
+    const { data: o } = await allegro<{ productSet?: { product?: { id?: string } }[] }>(d.allegro_account_id, `/sale/product-offers/${offerId}`);
+    const id = o.productSet?.[0]?.product?.id;
+    const p = id ? await catalogProduct(d.allegro_account_id, id) : null;
+    if (!p) return;
+    const ean = extractEanFromParams(d.parameters);
+    const kind = matchKind(ean, p, d.title ?? '');
+    // Świeży odczyt: wcześniejszy krok mógł już dopisać do source_data wyniki sprawdzeń.
+    const { data: cur } = await admin.from('drafts').select('source_data').eq('id', d.id).single();
+    const src = (cur?.source_data ?? {}) as Record<string, unknown>;
+    await admin.from('drafts').update({ source_data: { ...src, catalogMatch: { kind, productId: p.id, text: matchText(kind, p, ean) } } }).eq('id', d.id);
+  } catch { /* tylko informacja dla pracownika */ }
+}
+
 /** Zapis wyniku wystawienia w szkicu i rejestrze. Szkic najpierw, żeby trigger na offers nie dopisał drugiego zdarzenia „published”. */
 async function savePublished(admin: Admin, d: Draft, offerId: string, p: Published) {
   const { error } = await admin.from('drafts').update({ status: p.status, allegro_offer_id: offerId, last_error: p.error }).eq('id', d.id);
@@ -139,6 +173,7 @@ async function markCreated(admin: Admin, d: Draft, op: Operation, offerId: strin
   // Z brakami zgłaszanymi przez Allegro oferta zostaje nieaktywna: pracownik poprawia je i klika „Wystaw w Allegro”.
   const published = gpsrIssue ? { status: 'CREATED_INACTIVE' as const, error: gpsrIssue } : await activateOffer(d.allegro_account_id, offerId, allegroStatus);
   await savePublished(admin, d, offerId, published);
+  await recordCatalogMatch(admin, d, offerId);
   await admin.from('allegro_operations').update({ status: 'confirmed', allegro_offer_id: offerId, error: null, updated_at: new Date().toISOString() }).eq('id', op.id);
   await admin.from('work_events').insert({ allegro_account_id: d.allegro_account_id, draft_id: d.id, kind: 'offer_created' });
   await resolvePublishDiagnostics(d.id);
@@ -389,7 +424,7 @@ export async function createOfferFromDraft(draftId: string): Promise<CreateResul
     return { draftId, status: p.status, offerId, error: p.error ?? undefined };
   } catch (e) {
     if (e instanceof AllegroError && e.status < 500 && e.code !== 'NETWORK') {
-      const msg = catalogErrorText(e.details, extractEanFromParams(d.parameters)) ?? e.message;
+      const msg = (await catalogMessage(d.allegro_account_id, e.details, extractEanFromParams(d.parameters))) ?? e.message;
       await failDraft(admin, d.id, op, 'ERROR', msg, e.details);
       return { draftId, status: 'ERROR', error: msg };
     }
@@ -432,7 +467,7 @@ export async function confirmPendingCreate(draftId: string): Promise<CreateResul
     const r = await allegro<unknown>(d.allegro_account_id, `${u.pathname}${u.search}`).catch((e) => e as AllegroError);
     if (r instanceof AllegroError) {
       if (r.status === 404 || r.status === 409) return { draftId, status: 'CREATING' };
-      const msg = catalogErrorText(r.details, extractEanFromParams(d.parameters)) ?? r.message;
+      const msg = (await catalogMessage(d.allegro_account_id, r.details, extractEanFromParams(d.parameters))) ?? r.message;
       await failDraft(admin, d.id, op, 'ERROR', msg, r.details);
       return { draftId, status: 'ERROR', error: msg };
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { amazonReadState, approvalBlocker, asksAboutManualPrice, costChangeSettled, UNAVAILABLE, costIsStale, editBlocker, nextProposalStep, type ApprovalCheck, handlingBlocker, isUnavailable, priceAfterReturn, resumeBlocker, unavailableOnCard } from './priceRules';
+import { amazonReadState, approvalBlocker, asksAboutManualPrice, costChangeSettled, UNAVAILABLE, costIsStale, editBlocker, nextProposalStep, type ApprovalCheck, handlingBlocker, isUnavailable, priceAfterReturn, resumeBlocker, retryableReadError, unavailableAlertType, unavailableOnCard } from './priceRules';
 
 const v = { current_price: '100.00', proposed_price: '129.99', purchase_gross: '70.00' };
 const now = { current_price: 100, proposed_price: 129.99, purchase_gross: 70, below: true };
@@ -120,6 +120,21 @@ it('amazonReadState: niedostępny, nieudany odczyt i dostawa tylko z udanego odc
   expect(amazonReadState({ ...base, error: 'Nie odczytano ceny', checked_at: '2026-12-16T13:00:00Z' })).toMatchObject({ status: 'error', delivery: null });
   expect(amazonReadState({ ...base, error: 'stary błąd', checked_at: '2026-12-16T06:00:00Z' })?.status).toBe('ok');
   expect(amazonReadState({ delivery_date: null, price_read_at: null, checked_at: null, error: null })).toBeNull();
+});
+
+it('unavailableAlertType: od 4999,99 zł prośba o nowy link, niżej o podniesienie ceny', () => {
+  expect(unavailableAlertType(4999.99)).toBe('amazon_link');
+  expect(unavailableAlertType(9999.99)).toBe('amazon_link');
+  expect(unavailableAlertType(4999.98)).toBe('out_of_stock');
+  expect(unavailableAlertType(59.99)).toBe('out_of_stock');
+  expect(unavailableAlertType(null)).toBeNull();
+});
+
+it('retryableReadError: błąd przeglądarki ponawiamy, martwą kartę i zły link zgłaszamy', () => {
+  expect(retryableReadError('Tabs cannot be edited right now (user may be dragging a tab).')).toBe(true);
+  expect(retryableReadError('Przekroczono czas oczekiwania na odpowiedź wtyczki Galeria Amazon.')).toBe(true);
+  expect(retryableReadError('Amazon nie udostępnił danych tej oferty w przeglądarce. Otwórz link ręcznie')).toBe(false);
+  expect(retryableReadError('Wklej prawidłowy link HTTPS do produktu Amazon (/dp/ASIN).')).toBe(false);
 });
 
 it('costChangeSettled zamyka alert o koszcie, gdy cena w Allegro jest już dobra', () => {

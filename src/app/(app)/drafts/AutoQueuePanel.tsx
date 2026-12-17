@@ -22,7 +22,7 @@ import type { AutoQueueCollected, createQueuedDrafts } from './actions';
 type Ret<F extends (...a: never[]) => unknown> = Awaited<ReturnType<F>>;
 const queueCall = <T,>(op: 'claim' | 'stage' | 'images' | 'save' | 'create' | 'delivery', input: unknown) => api<T>('/api/drafts/queue', { json: { op, input } });
 /** Tyle linków wsad przerabia naraz. */
-const PARALLEL = 2;
+const PARALLEL = 4;
 /** Blokada przeglądarki trzymana, gdy któraś karta pracuje nad kolejką. Znika sama po zamknięciu karty. */
 const QUEUE_LOCK = 'wystawiarka-kolejka';
 const queueBusyInBrowser = async () => !!(await navigator.locks?.query())?.held?.some((l) => l.name === QUEUE_LOCK);

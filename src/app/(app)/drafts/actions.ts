@@ -12,6 +12,7 @@ import { DELIVERY_REFRESH_HOURS, recordDelivery } from '@/lib/deliverySync';
 import { draftChecks } from '@/lib/draftChecks';
 import { eanConflictText, findEanConflict, type CatalogProduct } from '@/lib/eanCatalog';
 import { ExtensionAmazonPayloadSchema, normalizeAmazonUrl, normalizeExtensionProduct } from '@/lib/amazonSource';
+import { claimChecks } from '@/lib/amazonSources';
 import { OfferContentSchema, validateOfferContent, type OfferContent, type ProductFacts } from '@/lib/offerContent';
 import { recordOfferAmazon } from '@/lib/offerAmazonSync';
 import { calculationSnapshot, type CalculationSnapshot } from '@/lib/pricingServer';
@@ -489,20 +490,17 @@ export async function dueDeliveryChecks(limit = 5): Promise<{ draftId: string; u
   const { data: checks } = await sb.from('draft_delivery').select('draft_id, checked_at').in('draft_id', drafts.map((d) => d.id));
   const checkedAt = new Map((checks ?? []).map((c) => [c.draft_id, c.checked_at ? Date.parse(c.checked_at) : 0]));
   const cutoff = Date.now() - DELIVERY_REFRESH_HOURS * 3_600_000;
-  // shortcut: 1000 szkiców na zapytanie i lekki wyścig między kartami; przy większej skali przenieść wybór do funkcji SQL z blokadą.
+  // shortcut: 1000 szkiców na zapytanie; przy większej liczbie przenieść wybór do funkcji SQL.
   const due = drafts.filter((d) => (checkedAt.get(d.id) ?? 0) < cutoff)
-    .sort((a, b) => (checkedAt.get(a.id) ?? 0) - (checkedAt.get(b.id) ?? 0))
-    .slice(0, Math.min(Math.max(limit, 1), 20));
+    .sort((a, b) => (checkedAt.get(a.id) ?? 0) - (checkedAt.get(b.id) ?? 0));
   if (!due.length) return [];
-  const admin = supabaseAdmin();
-  const now = new Date().toISOString();
-  await admin.from('draft_delivery').upsert(due.map((d) => ({ draft_id: d.id, allegro_account_id: d.allegro_account_id, checked_at: now })));
-  return due.map((d) => ({ draftId: d.id, url: d.amazon_url! }));
+  const mine = await claimChecks('draft_delivery', 'draft_id', due, new Set(checkedAt.keys()), new Date(cutoff).toISOString(), Math.min(Math.max(limit, 1), 20));
+  return due.filter((d) => mine.has(d.id)).map((d) => ({ draftId: d.id, url: d.amazon_url! }));
 }
 
 /**
  * Oferty z linkiem amazon.pl (także z archiwum, dopóki są w Allegro) do odczytu ceny i terminu dostawy (z Wystawiarki i stare z dopisanym linkiem), najdawniej sprawdzane najpierw.
- * Każda najwyżej co DELIVERY_REFRESH_HOURS godzin, czyli około 4 razy na dobę. Wybrane od razu oznacza jako sprawdzane.
+ * Każda najwyżej co DELIVERY_REFRESH_HOURS godzin, czyli około 12 razy na dobę. Wybrane od razu oznacza jako sprawdzane.
  */
 export async function dueOfferAmazonChecks(limit = 5, opts: { accountId?: string; force?: boolean } = {}): Promise<{ offerId: string; url: string }[]> {
   await requireSession(opts.accountId ? { accountId: opts.accountId } : {});
@@ -514,15 +512,14 @@ export async function dueOfferAmazonChecks(limit = 5, opts: { accountId?: string
   if (!offers?.length) return [];
   const { data: checks } = await sb.from('offer_amazon').select('offer_id, checked_at').in('offer_id', offers.map((o) => o.id));
   const checkedAt = new Map((checks ?? []).map((c) => [c.offer_id, c.checked_at ? Date.parse(c.checked_at) : 0]));
-  // force: ręczne „Odśwież ceny i dostawy Amazon” — wszystkie oferty konta z linkiem, bez czekania 6 h.
+  // force: ręczne „Odśwież ceny i dostawy Amazon” — wszystkie oferty konta z linkiem, bez czekania 2 h.
   const cutoff = opts.force ? Infinity : Date.now() - DELIVERY_REFRESH_HOURS * 3_600_000;
   const due = offers.filter((o) => (checkedAt.get(o.id) ?? 0) < cutoff)
-    .sort((a, b) => (checkedAt.get(a.id) ?? 0) - (checkedAt.get(b.id) ?? 0))
-    .slice(0, Math.min(Math.max(limit, 1), opts.force ? 200 : 20));
+    .sort((a, b) => (checkedAt.get(a.id) ?? 0) - (checkedAt.get(b.id) ?? 0));
   if (!due.length) return [];
-  const now = new Date().toISOString();
-  await supabaseAdmin().from('offer_amazon').upsert(due.map((o) => ({ offer_id: o.id, allegro_account_id: o.allegro_account_id, checked_at: now })));
-  return due.map((o) => ({ offerId: o.id, url: o.amazon_url! }));
+  const mine = await claimChecks('offer_amazon', 'offer_id', due, new Set(checkedAt.keys()), opts.force ? null : new Date(cutoff).toISOString(),
+    Math.min(Math.max(limit, 1), opts.force ? 200 : 20));
+  return due.filter((o) => mine.has(o.id)).map((o) => ({ offerId: o.id, url: o.amazon_url! }));
 }
 
 const SaveOfferAmazonInput = z.object({ offerId: z.uuid(), product: z.unknown().optional(), error: z.string().max(500).nullish() });

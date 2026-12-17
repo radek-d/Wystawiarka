@@ -118,9 +118,10 @@ function normalizePhotosField(raw: unknown): string[] | undefined {
     .filter((u): u is string => typeof u === 'string' && u.length > 0);
 }
 
+/** Wtyczka czyta strony po kolei (jedna do ok. 24 s), a kolejka szkiców prosi o 4 naraz, więc limit obejmuje też czekanie na swoją kolej. */
 export function importViaExtension(
   url: string,
-  timeoutMs = 25_000,
+  timeoutMs = 100_000,
 ): Promise<ExtensionAmazonPayload> {
   if (typeof window === 'undefined') {
     return Promise.reject(new Error('Mostek wtyczki jest dostępny tylko w przeglądarce.'));

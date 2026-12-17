@@ -5,7 +5,7 @@ import { deliveryDayLabel, handlingLabel, legacyHandling } from '@/lib/amazonDel
 import { formatPct, formatPLN, meetsThreshold, requiredMargin } from '@/lib/pricingCalculator';
 import { pricingSettings } from '@/lib/pricingServer';
 import { withReads, type Alert, type RawAlert } from '@/lib/alerts';
-import { asksAboutManualPrice, costChangeSettled, priceAfterReturn, UNAVAILABLE, UNAVAILABLE_PRICE } from '@/lib/priceRules';
+import { asksAboutManualPrice, costChangeSettled, priceAfterReturn, UNAVAILABLE, UNAVAILABLE_PRICE, unavailableAlertType } from '@/lib/priceRules';
 import { syncIsLate } from '@/lib/diagnostics';
 
 /** Czas wysyłki od tylu godzin wzwyż oznaczamy jako długą dostawę z Amazona. */
@@ -104,11 +104,11 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
       continue;
     }
     if (x.error === UNAVAILABLE) {
-      // Cena 4999,99 zł lub wyższa już chroni przed sprzedażą: zostaje tylko prośba o nowy link do tego samego produktu.
-      if (sale != null && sale >= UNAVAILABLE_PRICE) {
+      const kind = unavailableAlertType(sale);
+      if (sale != null && kind === 'amazon_link') {
         alerts.push({ ...base, id: `relink:${x.offer_id}`, type: 'amazon_link', version: `${x.price_read_at}`, at: x.checked_at ?? since, relink: x.offer_id,
           message: `Amazon nie ma tego produktu pod obecnym linkiem, a oferta stoi na ${formatPLN(sale)}, żeby nikt jej nie kupił. Jeśli ten sam produkt jest pod innym linkiem amazon.pl, podaj go: Wystawiarka odczyta cenę i zaproponuje nową.` });
-      } else if (sale != null) {
+      } else if (sale != null && kind === 'out_of_stock') {
         alerts.push({ ...base, id: `out:${x.offer_id}`, type: 'out_of_stock', version: `${x.price_read_at}`, at: x.checked_at ?? since, relink: x.offer_id,
           price: x.price != null ? { ...action(x.offer_id), proposal: null, suggested: UNAVAILABLE_PRICE } : undefined,
           message: `Amazon nie ma teraz tego produktu, a w Allegro nadal można go kupić za ${formatPLN(sale)}. Podnieś cenę do ${formatPLN(UNAVAILABLE_PRICE)}, żeby nikt go nie zamówił.`

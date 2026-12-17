@@ -1,8 +1,8 @@
 import 'server-only';
 
 import { handlingTimeFor, parseDeliveryDate } from '@/lib/amazonDelivery';
-import { checkHandlingTime, recordDelivery } from '@/lib/deliverySync';
-import { nextProposalStep, UNAVAILABLE } from '@/lib/priceRules';
+import { checkHandlingTime, DELIVERY_REFRESH_HOURS, recordDelivery } from '@/lib/deliverySync';
+import { nextProposalStep, retryableReadError, UNAVAILABLE } from '@/lib/priceRules';
 import { calculationSnapshot, pricingSettings, suggestPrice99 } from '@/lib/pricingServer';
 import { supabaseAdmin } from '@/lib/supabase';
 
@@ -81,6 +81,12 @@ export async function recordOfferAmazon(offerId: string, read: { price: number |
   if (!o) return { ok: false as const, error: 'Nie znaleziono oferty' };
   const now = new Date().toISOString();
   const base = { offer_id: o.id, allegro_account_id: o.allegro_account_id, checked_at: now };
+  // Chwilowy błąd przeglądarki: ostatni wynik zostaje, a oferta wraca do kolejki za około 20 minut.
+  if (read.error && retryableReadError(read.error)) {
+    const retryAt = new Date(Date.now() - DELIVERY_REFRESH_HOURS * 3_600_000 + 20 * 60_000).toISOString();
+    await admin.from('offer_amazon').upsert({ ...base, checked_at: retryAt });
+    return { ok: true as const, price: null, retry: true };
+  }
 
   // Wynik porównania czasu wysyłki z Allegro do komunikatu po ręcznym odświeżeniu; jego błąd nie blokuje zapisu ceny.
   let handling: string | null = null;

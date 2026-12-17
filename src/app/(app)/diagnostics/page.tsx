@@ -125,7 +125,7 @@ export default async function DiagnosticsPage({ searchParams }: { searchParams: 
         <section className={card} aria-label="Amazon i wtyczka">
           <h2 className="flex flex-wrap items-center gap-2 text-lg font-bold">Amazon i wtyczka <ExtensionStatus /></h2>
           <p className="text-sm text-muted-foreground">
-            Oferty i źródła zapasowe z odczytem: {offerReads.length + (sources ?? []).filter((s) => s.checked_at).length}. Ostatnia odczytana cena: {when(lastRead)}. Ceny czyta wtyczka, gdy Wystawiarka jest otwarta w przeglądarce. Każda karta najwyżej co 6 godzin.
+            Oferty i źródła zapasowe z odczytem: {offerReads.length + (sources ?? []).filter((s) => s.checked_at).length}. Ostatnia odczytana cena: {when(lastRead)}. Ceny czyta wtyczka, gdy Wystawiarka jest otwarta w przeglądarce. Każda karta co około 2 godziny, a komputery z otwartą Wystawiarką dzielą się pracą.
           </p>
           <RetryReads failed={failed} />
         </section>

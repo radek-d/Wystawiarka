@@ -4,7 +4,8 @@ import { useEffect } from 'react';
 import { api } from '@/lib/clientApi';
 import { EXTENSION_GONE, importViaExtension, isExtensionReady, isExtensionWorking, pingExtension } from '@/lib/extensionBridge';
 
-const EVERY_MS = 15 * 60_000;
+/** Gdy nic nie czeka na odczyt (albo wtyczka nie działa), sprawdzamy ponownie po tym czasie. */
+const IDLE_MS = 2 * 60_000;
 const LOCK = 'wystawiarka-delivery-refresh';
 const OLD_EXTENSION = 'Zaktualizuj wtyczkę Galeria Amazon do wersji 2.9.2 — ta wersja nie odczytuje terminu dostawy';
 
@@ -17,22 +18,20 @@ const save = async (body: { error?: string | null; [key: string]: unknown }) => 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Błąd odczytu amazon.pl');
 
 /**
- * Gdy Wystawiarka jest otwarta, a wtyczka aktywna, co 15 minut czyta w tle karty amazon.pl (po kilka, każda najwyżej co 6 h):
+ * Gdy Wystawiarka jest otwarta, a wtyczka aktywna, czyta w tle karty amazon.pl bez przerwy, dopóki są karty do odczytu (każda co około 2 h).
+ * Serwer wydaje karty po kilka i zajmuje je atomowo, więc kilka komputerów dzieli się kolejką bez dublowania. W jednej przeglądarce czyta jedna karta Wystawiarki:
  * ceny i terminy dostawy ofert z linkiem Amazon (także starych) oraz terminy dostawy szkiców. Serwer przelicza marżę
  * i ustawia czas wysyłki w Allegro (w starych ofertach tylko tych z dopisanym linkiem Amazon).
  */
 export function DeliveryRefresher() {
   useEffect(() => {
     let stopped = false;
-    const run = async () => {
-      // Jedna karta naraz w tej przeglądarce.
-      const lock = Number(localStorage.getItem(LOCK) ?? 0);
-      if (Date.now() - lock < EVERY_MS - 60_000) return;
-      // Sprawdzenie przed pobraniem listy: serwer oznacza wybrane karty jako odczytane na 6 godzin.
-      if (!(await isExtensionWorking())) return;
-      localStorage.setItem(LOCK, String(Date.now()));
-      const due = await api<Due>('/api/amazon/refresh').catch(() => null);
-      if (!due) return;
+    const quit = new AbortController();
+    const sleep = (ms: number) => new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, ms);
+      quit.signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+    });
+    const read = async (due: Due) => {
       for (const item of due.offers) {
         if (stopped) return;
         try {
@@ -61,9 +60,19 @@ export function DeliveryRefresher() {
         }
       }
     };
-    const first = setTimeout(run, 60_000);
-    const timer = setInterval(run, EVERY_MS);
-    return () => { stopped = true; clearTimeout(first); clearInterval(timer); };
+    const loop = async () => {
+      while (!stopped) {
+        // Sprawdzenie przed pobraniem listy: serwer oznacza wydane karty jako odczytane na 2 godziny.
+        const due = (await isExtensionWorking()) ? await api<Due>('/api/amazon/refresh').catch(() => null) : null;
+        if (due) await read(due);
+        if (!due || !(due.offers.length + due.drafts.length + (due.sources?.length ?? 0))) await sleep(IDLE_MS);
+      }
+    };
+    // Blokada przeglądarki: inne karty Wystawiarki czekają i przejmują odczyty, gdy ta zostanie zamknięta.
+    const first = setTimeout(() => {
+      (navigator.locks ? navigator.locks.request(LOCK, { signal: quit.signal }, loop) : loop()).catch(() => undefined);
+    }, 10_000);
+    return () => { stopped = true; quit.abort(); clearTimeout(first); };
   }, []);
   return null;
 }
@@ -84,8 +93,9 @@ async function readNow(target: { offerId: string } | { sourceId: string }, url: 
     if (errorText(e) === EXTENSION_GONE) return { ok: false, noExtension: true, message: EXTENSION_GONE };
     body = { ...target, error: errorText(e) };
   }
-  const res = await api<{ ok: boolean; price?: number | null; error?: string; handling?: string | null }>('/api/amazon/refresh', { json: body }).catch((e) => ({ ok: false, error: errorText(e), price: null }));
+  const res = await api<{ ok: boolean; price?: number | null; error?: string; handling?: string | null; retry?: boolean }>('/api/amazon/refresh', { json: body }).catch((e) => ({ ok: false, error: errorText(e), price: null }));
   if (!res.ok) return { ok: false, message: res.error ?? 'Nie udało się zapisać odczytu' };
+  if ('retry' in res && res.retry) return { ok: false, message: `Przeglądarka nie odczytała karty amazon.pl: ${(body as { error?: string }).error}. Spróbuj ponownie za chwilę.` };
   const handling = 'handling' in res ? res.handling : null;
   const note = handling ? ` Czas wysyłki w Allegro: ${handling}.` : '';
   return res.price != null

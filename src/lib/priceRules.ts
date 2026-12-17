@@ -36,6 +36,12 @@ export const costChangeSettled = (below: boolean, price: number, suggested: numb
 
 /** Cena oferty, gdy produkt jest niedostępny na amazon.pl (decyzja Tomka 16.12.2026): oferta zostaje, ale nikt jej nie kupi po starej cenie. */
 export const UNAVAILABLE_PRICE = 4999.99;
+
+/**
+ * Alert przy produkcie niedostępnym na amazon.pl: przy cenie 4999,99 zł lub wyższej (już chroni przed sprzedażą) tylko prośba
+ * o nowy link, przy niższej prośba o podniesienie ceny, a bez ceny Allegro nic.
+ */
+export const unavailableAlertType = (sale: number | null) => (sale == null ? null : sale >= UNAVAILABLE_PRICE ? 'amazon_link' as const : 'out_of_stock' as const);
 /** Wpis w offer_amazon.error przy potwierdzonej niedostępności; każdy inny błąd to tylko nieudany odczyt. */
 export const UNAVAILABLE = 'Produkt niedostępny na amazon.pl';
 export const isUnavailable = (availabilityText: string | null | undefined) => /(obecnie|aktualnie) niedostępn|currently unavailable/i.test(availabilityText ?? '');
@@ -45,6 +51,12 @@ export const isUnavailable = (availabilityText: string | null | undefined) => /(
  * (decyzja Tomka 17.12.2026). Karta, która się nie wczytała, to błąd odczytu, a nie brak produktu.
  */
 export const unavailableOnCard = (price: number | null, availabilityText: string | null | undefined) => isUnavailable(availabilityText) || price == null;
+
+/**
+ * Błąd odczytu, który nie mówi nic o produkcie (karta przeglądarki, przekroczony czas, przeładowana wtyczka): ponawiamy go
+ * po chwili, bez alertu i bez zmiany ostatniego wyniku. Strona bez danych produktu albo zły link to sprawa do sprawdzenia.
+ */
+export const retryableReadError = (error: string) => !/^(?:Amazon nie udostępnił|Wklej prawidłowy link)/.test(error);
 
 /** Stan ostatniego odczytu amazon.pl dla wtyczki przy zamówieniach: dostępność i termin dostawy z chwili odczytu. */
 export function amazonReadState(r: { delivery_date: string | null; price_read_at: string | null; checked_at: string | null; error: string | null }) {

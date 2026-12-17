@@ -134,14 +134,20 @@ async function importProduct(raw) {
   if (!url) throw Error('Wklej prawidłowy link HTTPS do produktu Amazon (/dp/ASIN).')
   clearTimeout(readerTimer)
   const tab = await chrome.tabs.create({ url, windowId: await backgroundWindow('readerWindow', false), active: false })
+  let noPrice = null
   try {
     for (let attempt = 0; attempt < 35; attempt++) {
       if (attempt) await new Promise(resolve => setTimeout(resolve, 650))
       const product = await chrome.tabs.sendMessage(tab.id, { type: 'wystawiarka-read-product' }, { frameId: 0 }).catch(() => null)
       if (product?.title && (product.description || product.photos?.length || product.bullets?.length || product.specs?.length)) {
-        return product
+        if (product.priceText || /niedostępn|unavailable/i.test(product.availabilityText || '')) return product
+        // Bez ceny Wystawiarka uzna produkt za niedostępny, więc czekamy na pełne wczytanie strony i czytamy jeszcze raz.
+        const loaded = (await chrome.tabs.get(tab.id).catch(() => null))?.status === 'complete'
+        if (loaded && noPrice) return product
+        if (loaded) noPrice = product
       }
     }
+    if (noPrice) return noPrice
     throw Error('Amazon nie udostępnił danych tej oferty w przeglądarce. Otwórz link ręcznie i sprawdź, czy karta produktu jest dostępna.')
   } finally {
     await chrome.tabs.remove(tab.id).catch(() => {})

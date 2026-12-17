@@ -3,11 +3,11 @@ import 'server-only';
 import { allegro } from '@/lib/allegroClient';
 import { handlingLabel, handlingTimeFor, legacyHandling, parseDeliveryDate } from '@/lib/amazonDelivery';
 import { logDiagnostic } from '@/lib/diagnosticsServer';
-import { handlingBlocker } from '@/lib/priceRules';
+import { handlingBlocker, retryableReadError } from '@/lib/priceRules';
 import { supabaseAdmin, type Session } from '@/lib/supabase';
 
-/** Odczyt starszy niż tyle godzin jest odświeżany przez wtyczkę. */
-export const DELIVERY_REFRESH_HOURS = 6;
+/** Odczyt starszy niż tyle godzin jest odświeżany przez wtyczkę (każda karta amazon.pl około 12 razy na dobę). */
+export const DELIVERY_REFRESH_HOURS = 2;
 /** Przy publikacji termin z odczytu starszego niż tyle godzin nie jest używany (zostaje czas wysyłki z ustawień konta). */
 export const DELIVERY_FRESH_HOURS = 48;
 
@@ -27,6 +27,12 @@ export async function recordDelivery(draftId: string, read: { deliveryText: stri
   if (!d) return { ok: false as const, error: 'Nie znaleziono szkicu' };
 
   const now = new Date().toISOString();
+  if (read.error && retryableReadError(read.error)) {
+    // Chwilowy błąd przeglądarki: ostatni wynik zostaje, a szkic wraca do kolejki za około 20 minut.
+    const retryAt = new Date(Date.now() - DELIVERY_REFRESH_HOURS * 3_600_000 + 20 * 60_000).toISOString();
+    await admin.from('draft_delivery').upsert({ draft_id: d.id, allegro_account_id: d.allegro_account_id, checked_at: retryAt });
+    return { ok: true as const, deliveryDate: null, handlingTime: null, applied: null };
+  }
   if (read.error) {
     await admin.from('draft_delivery').upsert({ draft_id: d.id, allegro_account_id: d.allegro_account_id, checked_at: now, error: read.error.slice(0, 500) });
     return { ok: true as const, deliveryDate: null, handlingTime: null, applied: null };

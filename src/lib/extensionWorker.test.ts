@@ -18,6 +18,7 @@ function loadWorker() {
   const created: Record<string, unknown>[] = [];
   const handlers: ((m: unknown, s: unknown, r: (x: unknown) => void) => unknown)[] = [];
   let next = 100;
+  const loading = new Set<number>();
   const addTab = (url: string, windowId: number) => { const t = { id: next++, windowId, url }; tabs.set(t.id, t); return t; };
   const event = { addListener: () => {} };
   const fetch = vi.fn();
@@ -35,6 +36,7 @@ function loadWorker() {
     tabs: {
       create: async (o: { url: string; windowId?: number }) => { opened.push(o); return addTab(o.url, o.windowId ?? 1); },
       query: async (q: { windowId: number }) => [...tabs.values()].filter((t) => t.windowId === q.windowId),
+      get: async (id: number) => ({ ...tabs.get(id), status: loading.has(id) ? 'loading' : 'complete' }),
       remove: async (id: number) => { const t = tabs.get(id); tabs.delete(id); if (t && ![...tabs.values()].some((x) => x.windowId === t.windowId)) windows.delete(t.windowId); },
       sendMessage,
     },
@@ -47,7 +49,7 @@ function loadWorker() {
     await vi.advanceTimersByTimeAsync(2000);
     return answer;
   };
-  return { read, handlers, fetch, sendMessage, opened, created, tabs, windows };
+  return { read, handlers, fetch, sendMessage, opened, created, tabs, windows, loading };
 }
 
 it('podaje linki Amazon tylko stronom Allegro i tylko dla numerów ofert', async () => {
@@ -156,6 +158,24 @@ it('seria odczytów korzysta z jednego zminimalizowanego okna, które zamyka si�
   expect(w.windows.size).toBe(0);
   await w.read(URL_OK);
   expect(w.created).toHaveLength(2);
+});
+
+it('kartę bez ceny oddaje dopiero po pełnym wczytaniu i ponownym odczycie', async () => {
+  const w = loadWorker();
+  const bare = { title: 'Lampka', bullets: ['x'] };
+  // Strona jeszcze się wczytuje: pierwszy odczyt bez ceny, kolejny już z ceną.
+  w.sendMessage.mockImplementationOnce(async () => { w.loading.add([...w.tabs.keys()].at(-1)!); return bare; })
+    .mockImplementationOnce(async () => { w.loading.clear(); return bare; })
+    .mockResolvedValueOnce({ ...bare, priceText: '59,99 zł' });
+  expect(await w.read(URL_OK)).toMatchObject({ priceText: '59,99 zł' });
+  // Karta naprawdę bez ceny: po wczytaniu dwa odczyty i wynik bez ceny.
+  w.sendMessage.mockReset().mockResolvedValue(bare);
+  expect(await w.read(URL_OK)).toEqual(bare);
+  expect(w.sendMessage).toHaveBeenCalledTimes(2);
+  // „Obecnie niedostępny” nie wymaga czekania.
+  w.sendMessage.mockReset().mockResolvedValue({ ...bare, availabilityText: 'Obecnie niedostępny.' });
+  expect(await w.read(URL_OK)).toMatchObject({ availabilityText: 'Obecnie niedostępny.' });
+  expect(w.sendMessage).toHaveBeenCalledTimes(1);
 });
 
 it('nie zamyka okna, w którym użytkownik ma swoją kartę', async () => {

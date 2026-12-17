@@ -222,7 +222,7 @@ export function RefreshAmazonButton({ accountId, accountName }: { accountId: str
       onClick={async () => {
         setProgress('Szukam ofert…');
         try {
-          // Najpierw wtyczka: pobranie listy oznacza oferty jako sprawdzone na 6 godzin.
+          // Najpierw wtyczka: pobranie listy oznacza oferty jako sprawdzone na 2 godziny.
           if (!(await isExtensionWorking())) { toast.warning('Brak działającej wtyczki Galeria Amazon. Włącz ją i odśwież stronę (F5).'); return; }
           const { offers } = await api<{ offers: { offerId: string; url: string }[] }>(`/api/amazon/refresh?account=${accountId}&force=1`);
           if (!offers.length) { toast.info('Żadna oferta na tym koncie nie ma linku amazon.pl.'); return; }

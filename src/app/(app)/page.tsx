@@ -84,8 +84,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           <h2 id="cat-h" className="text-lg font-bold">Rentowność kategorii</h2>
           <p className="text-sm text-muted-foreground">Średnia szacowana marża ofert</p>
           {cats.length === 0 ? <p className="mt-6 text-sm text-muted-foreground">Brak ofert z kalkulacją.</p> : (
-            <ul className="mt-4 space-y-3">
-              {cats.slice(0, 6).map((c) => (
+            <ul className="mt-4 max-h-52 space-y-3 overflow-y-auto pr-2" tabIndex={0} aria-label="Marża według kategorii">
+              {cats.map((c) => (
                 <li key={c.name} className="grid grid-cols-[minmax(0,9rem)_1fr_4.5rem] items-center gap-3 text-sm">
                   <span className="truncate">{c.name}</span>
                   <span className="h-2.5 rounded-full bg-muted"><span className="block h-full rounded-full bg-primary" style={{ width: `${Math.max(0, (c.avg / maxCat) * 100)}%` }} /></span>

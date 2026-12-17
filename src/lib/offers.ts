@@ -2,7 +2,7 @@ import 'server-only';
 import { after } from 'next/server';
 // Rejestr ofert konta z danymi kalkulacji ze szkicu (kategoria, koszt Amazon, prowizja, marża) — wspólny dla pulpitu i /offers.
 import { supabaseAdmin, supabaseServer } from '@/lib/supabase';
-import { allegro } from '@/lib/allegroClient';
+import { allegro, category as allegroCategory } from '@/lib/allegroClient';
 import { refreshSoldCounts, SOLD_REFRESH_MS } from '@/lib/allegroImport';
 import { pricingSettings, type CalculationSnapshot } from '@/lib/pricingServer';
 import { meetsThreshold } from '@/lib/pricingCalculator';
@@ -34,7 +34,7 @@ type Draft = { category_name: string | null; category_path: string | null; purch
 export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | 'status' | 'limit' | 'sort'> & { own?: boolean } = {}, limit = 1000): Promise<OfferRow[] & { total?: number }> {
   const sb = await supabaseServer();
   let query = sb.from('offers')
-    .select('id, allegro_offer_id, title, status, price_gross, amazon_url, draft_id, updated_at, image_url, sold_30d, handling_time, handling_read_at, drafts!offers_draft_id_fkey(category_name, category_path, purchase_gross, calculation, draft_delivery(delivery_date, read_at, error)), offer_amazon(price, price_read_at, delivery_date, sale_gross, margin_pct, profit_net, error)', { count: 'exact' })
+    .select('id, allegro_offer_id, title, status, price_gross, amazon_url, draft_id, category_id, updated_at, image_url, sold_30d, handling_time, handling_read_at, drafts!offers_draft_id_fkey(category_name, category_path, purchase_gross, calculation, draft_delivery(delivery_date, read_at, error)), offer_amazon(price, price_read_at, delivery_date, sale_gross, margin_pct, profit_net, error)', { count: 'exact' })
     .eq('allegro_account_id', accountId).is('archived_at', null);
   const q = offerSearch(f.q);
   if (q) query = query.or(q);
@@ -79,6 +79,18 @@ export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | '
       deliveryMissing: del ? !del.delivery_date && !!del.error : !!a && !a.delivery_date && !!a.error,
     };
   });
+  // Stare oferty nie mają szkicu z kategorią: nazwę bierzemy po numerze kategorii z zapamiętanych kategorii Allegro.
+  const catIds = [...new Set((data ?? []).filter((o, i) => !rows[i].category && o.category_id).map((o) => o.category_id as string))];
+  if (catIds.length) {
+    const { data: cats } = await sb.from('allegro_categories').select('id, name, path').in('id', catIds);
+    const byId = new Map((cats ?? []).map((c) => [c.id as string, c]));
+    (data ?? []).forEach((o, i) => {
+      const c = o.category_id ? byId.get(o.category_id) : undefined;
+      if (c && !rows[i].category) Object.assign(rows[i], { category: c.name, topCategory: c.path.split(' › ')[0] });
+    });
+    const missing = catIds.filter((id) => !byId.has(id));
+    if (missing.length) after(() => fillCategoryNames(accountId, missing));
+  }
   // Odczyt z Allegro po wysłaniu strony: nie wstrzymuje ładowania rejestru (nowe wartości widać przy kolejnym wejściu).
   const stale = (data ?? []).filter((o) => !o.handling_read_at || Date.now() - Date.parse(o.handling_read_at) > 86_400_000).map((o) => o.id);
   if (stale.length) after(() => fillHandlingTimes(accountId, rows, stale));
@@ -86,6 +98,17 @@ export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | '
   if (byMargin) rows.splice(0, rows.length, ...filterOffers(rows, { sort: 'margin' }).slice(0, shown));
   rows.total = count ?? rows.length;
   return rows;
+}
+
+/** Nazwy kategorii Allegro (tylko odczyt). shortcut: najwyżej 40 kategorii na wyświetlenie; resztę uzupełnią kolejne wejścia. */
+async function fillCategoryNames(accountId: string, ids: string[]) {
+  const admin = supabaseAdmin();
+  const todo = ids.slice(0, 40);
+  for (let i = 0; i < todo.length; i += 5) {
+    const found = await Promise.all(todo.slice(i, i + 5).map((id) => allegroCategory(accountId, id).catch(() => null)));
+    const rows = found.flatMap((c) => (c ? [{ id: c.id, name: c.name, path: c.path, fetched_at: new Date().toISOString() }] : []));
+    if (rows.length) await admin.from('allegro_categories').upsert(rows);
+  }
 }
 
 /**

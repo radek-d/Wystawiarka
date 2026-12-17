@@ -46,15 +46,15 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const web = current.environment === 'sandbox' ? 'https://allegro.pl.allegrosandbox.pl' : 'https://allegro.pl';
 
   const kpis = [
-    { label: 'Oferty w rejestrze', value: String(offers.length), hint: `Konto ${current.name}` },
+    { label: 'Oferty w rejestrze', value: String(offers.length), hint: `Konto ${current.name}: z Wystawiarki i stare z linkiem` },
     { label: 'Aktywne', value: String(active), hint: 'Status ostatnio zapisany' },
-    { label: 'Powiązane z Amazon', value: String(offers.length - noLink), hint: noLink ? `${noLink} bez linku źródłowego` : 'Wszystkie mają link' },
+    { label: 'Powiązane ze sklepem', value: String(offers.length - noLink), hint: noLink ? `${noLink} bez linku źródłowego` : 'Wszystkie mają link' },
     { label: 'Nowe oferty w tym miesiącu', value: goal ? `${created ?? 0} / ${goal.new_offers}` : String(created ?? 0),
       hint: !goal ? 'Cel ustawisz w Ustawieniach cen' : goal.new_offers ? `${Math.round(((created ?? 0) / goal.new_offers) * 100)}% celu` : 'Cel: 0' },
     { label: 'Średnia marża', value: avgMargin != null ? formatPct(avgMargin) : '—', hint: margins.length ? 'Szacunek wg kalkulatora' : 'Brak danych do wyliczenia' },
   ];
   const checks = [
-    { icon: Link2Off, label: 'Brakuje linku do Amazon', n: noLink, href: '/offers' },
+    { icon: Link2Off, label: 'Brakuje linku do produktu', n: noLink, href: '/offers' },
     { icon: Percent, label: 'Marża poniżej progu', n: below, href: '/?sort=margin#oferty' },
     { icon: AlertTriangle, label: 'Szkice wymagające działania', n: drafts?.length ?? 0, href: '#uwaga' },
   ];

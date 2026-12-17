@@ -38,8 +38,8 @@ export async function loadOffers(accountId: string, f: Pick<OfferFilter, 'q' | '
     .eq('allegro_account_id', accountId).is('archived_at', null);
   const q = offerSearch(f.q);
   if (q) query = query.or(q);
-  // own: tylko oferty utworzone przez Wystawiarkę (pulpit). Bez wyszukiwania rejestr pokazuje 10 najnowszych ofert konta.
-  else if (f.own) query = query.not('draft_id', 'is', null);
+  // own (pulpit): oferty z Wystawiarki i stare oferty z dopisanym linkiem do produktu. Bez wyszukiwania rejestr pokazuje 10 najnowszych ofert konta.
+  else if (f.own) query = query.or('draft_id.not.is.null,amazon_url.not.is.null');
   // Marżę da się policzyć tylko dla ofert ze szkicem albo linkiem Amazon, więc sortujemy je wszystkie, a nie wczytane 10 wierszy.
   const byMargin = f.sort === 'margin';
   if (byMargin) query = query.or('draft_id.not.is.null,amazon_url.not.is.null');

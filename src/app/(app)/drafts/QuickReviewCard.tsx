@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { Check, Loader2, Pencil, Plus, Star, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Loader2, Pencil, Plus, Star, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -166,6 +166,7 @@ export function QuickReviewCard({
       version: r.imageSetVersion,
       review: r.review,
     });
+    return r.imageSetVersion;
   }, [draft.id]);
 
   useEffect(() => {
@@ -188,6 +189,15 @@ export function QuickReviewCard({
   }, [draft.id]);
 
   const editable = ['DRAFT', 'PENDING_APPROVAL', 'NEEDS_FIX', 'ERROR'].includes(draft.status);
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  /** Nowa kolejność zdjęć (strzałki, gwiazdka, przeciąganie). Jak każda zmiana zestawu wymaga ponownego zatwierdzenia zdjęć. */
+  const moveImage = (from: number, to: number) => {
+    if (from === to || to < 0 || to >= imgState.images.length) return;
+    const ids = imgState.images.map((x) => x.id);
+    const [x] = ids.splice(from, 1);
+    ids.splice(to, 0, x);
+    void runImageOp('order', () => api(`/api/drafts/${draft.id}/images`, { method: 'PATCH', json: { order: ids } }));
+  };
 
   async function runImageOp(label: string, fn: () => Promise<unknown>) {
     setImgBusy(label);
@@ -215,9 +225,18 @@ export function QuickReviewCard({
   }
 
   async function handleConfirmImages() {
+    // Zaznaczone zdjęcia = te, które idą do Allegro. Niezaznaczone usuwamy ze szkicu przed zatwierdzeniem.
+    const drop = pickedCount > 0 ? imgState.images.filter((x) => !picked.has(x.id)) : [];
+    if (drop.length && !window.confirm(`Do oferty trafi ${pickedCount} zaznaczonych zdj. Pozostałe ${drop.length} usunę ze szkicu (zdjęcia z Amazon można dodać ponownie). Kontynuować?`)) return;
     setImgBusy('review');
     try {
-      const r = await confirmImages(draft.id, imgState.version);
+      let version = imgState.version;
+      if (drop.length) {
+        for (const x of drop) await api(`/api/drafts/${draft.id}/images?image=${x.id}`, { method: 'DELETE' });
+        version = await reloadImages();
+        setPicked(new Set());
+      }
+      const r = await confirmImages(draft.id, version);
       if (r.ok) {
         toast.success('Potwierdzono przegląd zdjęć');
         await reloadImages();
@@ -226,6 +245,9 @@ export function QuickReviewCard({
         toast.error(r.error ?? 'Nie udało się potwierdzić przeglądu zdjęć');
         if (r.code === 'STALE') await reloadImages();
       }
+    } catch (e) {
+      toast.error(errorText(e, 'Nie udało się usunąć niezaznaczonych zdjęć'));
+      await reloadImages();
     } finally {
       setImgBusy(null);
     }
@@ -265,6 +287,7 @@ export function QuickReviewCard({
     updatedAt: string;
     price: number | null;
     blocker?: string | null;
+    status?: string;
   }> {
     if (eanState === 'invalid') {
       toast.error('Nieprawidłowy kod EAN/GTIN (wymagane 8, 12, 13 lub 14 cyfr z poprawną cyfrą kontrolną).');
@@ -318,7 +341,7 @@ export function QuickReviewCard({
       toast.success('Zapisano zmiany');
       onChanged();
       if (res.status !== draft.status) onFixed();
-      return { ok: true, updatedAt: res.updatedAt, price: res.priceGross, blocker: res.blocker };
+      return { ok: true, updatedAt: res.updatedAt, price: res.priceGross, blocker: res.blocker, status: res.status };
     } finally {
       setSavingFields(false);
     }
@@ -354,8 +377,9 @@ export function QuickReviewCard({
     return [...contentMissing, ...rest, ...(missingParams ? [`parametry: ${missingParams}`] : [])];
   })();
 
+  // Poprawiony szkic z błędem lub zwrotem (np. nowy EAN) akceptuje się od razu: przycisk najpierw zapisuje zmiany, a zapis przekazuje go do decyzji.
   const canApprove =
-    draft.status === 'PENDING_APPROVAL' &&
+    (draft.status === 'PENDING_APPROVAL' || (editable && fieldsDirty)) &&
     isReviewed &&
     parsedPrice != null &&
     margin.marginPct != null &&
@@ -372,6 +396,7 @@ export function QuickReviewCard({
       const saved = await saveQuickFields();
       if (!saved.ok || saved.price == null) return;
       if (saved.blocker) { toast.error(saved.blocker); return; }
+      if (saved.status !== 'PENDING_APPROVAL') { toast.error('Zapisano zmiany, ale szkic nie jest jeszcze gotowy do akceptacji.'); return; }
       latestUpdatedAt = saved.updatedAt;
       latestPrice = saved.price;
     }
@@ -429,7 +454,7 @@ export function QuickReviewCard({
                 onClick={handleConfirmImages}
               >
                 {imgBusy === 'review' ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Check className="mr-1 size-3.5" />}
-                1. Zatwierdź zdjęcia
+                {pickedCount > 0 && pickedCount < imgState.images.length ? `1. Zatwierdź tylko zaznaczone (${pickedCount})` : '1. Zatwierdź zdjęcia'}
               </Button>
             </div>
           )}
@@ -444,10 +469,18 @@ export function QuickReviewCard({
         ) : (
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-6">
             {imgState.images.map((img, n) => (
-              <div key={img.id} className="flex flex-col gap-1 rounded-md border bg-background p-1.5">
+              <div
+                key={img.id}
+                className={`flex flex-col gap-1 rounded-md border bg-background p-1.5 ${editable ? 'cursor-grab' : ''} ${dragFrom != null && dragFrom !== n ? 'border-dashed' : ''}`}
+                draggable={editable && !imgBusy}
+                onDragStart={() => setDragFrom(n)}
+                onDragEnd={() => setDragFrom(null)}
+                onDragOver={(e) => { if (dragFrom != null) e.preventDefault(); }}
+                onDrop={(e) => { e.preventDefault(); if (dragFrom != null) moveImage(dragFrom, n); setDragFrom(null); }}
+              >
                 <div className="relative aspect-square overflow-hidden rounded bg-muted">
                   {/* eslint-disable-next-line @next/next/no-img-element -- podpisany krótkotrwały URL z prywatnego magazynu */}
-                  {img.url ? <img src={img.url} alt={`Zdjęcie ${n + 1}`} className="size-full object-contain" /> : null}
+                  {img.url ? <img src={img.url} alt={`Zdjęcie ${n + 1}`} draggable={false} className="size-full object-contain" /> : null}
                   {editable && (
                     <Checkbox
                       className="absolute top-1 right-1 size-6 border-2 border-neutral-700 bg-white shadow-md data-checked:border-white dark:bg-white"
@@ -472,14 +505,17 @@ export function QuickReviewCard({
                       aria-label="Ustaw jako główne"
                       title="Ustaw jako główne"
                       disabled={!!imgBusy || n === 0}
-                      onClick={() => {
-                        const ids = imgState.images.map((x) => x.id);
-                        const [picked] = ids.splice(n, 1);
-                        ids.unshift(picked);
-                        void runImageOp('order', () => api(`/api/drafts/${draft.id}/images`, { method: 'PATCH', json: { order: ids } }));
-                      }}
+                      onClick={() => moveImage(n, 0)}
                     >
                       <Star className="size-3.5" />
+                    </Button>
+                    <Button type="button" size="icon-xs" variant="ghost" aria-label="Przesuń w lewo" title="Przesuń w lewo"
+                      disabled={!!imgBusy || n === 0} onClick={() => moveImage(n, n - 1)}>
+                      <ArrowLeft className="size-3.5" />
+                    </Button>
+                    <Button type="button" size="icon-xs" variant="ghost" aria-label="Przesuń w prawo" title="Przesuń w prawo"
+                      disabled={!!imgBusy || n === imgState.images.length - 1} onClick={() => moveImage(n, n + 1)}>
+                      <ArrowRight className="size-3.5" />
                     </Button>
                     <Button
                       type="button"

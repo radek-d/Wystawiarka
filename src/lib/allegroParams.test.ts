@@ -102,6 +102,30 @@ describe('GTIN / EAN helpers', () => {
   });
 });
 
+describe('autoMatchParameters: wiek dziecka z miesięcy Amazona', () => {
+  const wiek: AllegroParameter = {
+    id: '3475', name: 'Wiek dziecka', type: 'dictionary', required: true, unit: null,
+    dictionary: [{ id: '3475_1', value: '0 +' }, { id: '3475_24', value: '6 m +' }, { id: '3475_35', value: '18 m +' }, { id: '3475_45', value: '3 lata +' }, { id: '3475_55', value: '5 lat +' }],
+  };
+  const minimalny: AllegroParameter = {
+    id: '250062', name: 'Minimalny wiek dziecka', type: 'dictionary', required: true, unit: null,
+    dictionary: [{ id: '250062_0', value: '0' }, { id: '250062_3', value: '3' }, { id: '250062_5', value: '5' }],
+  };
+  const run = (value: string, name = 'Minimalny wiek określony przez producenta (MIESIĄCE)') =>
+    autoMatchParameters([wiek, minimalny], { brand: null, specs: [{ name, value }] }, []).filter((p) => p.id !== '11323' && p.id !== '248811');
+
+  it('60 miesięcy to „5 lat +” i 5 lat, 36 miesięcy to „3 lata +” i 3', () => {
+    expect(run('60.0').map((p) => p.valuesIds?.[0])).toEqual(['3475_55', '250062_5']);
+    expect(run('36').map((p) => p.valuesIds?.[0])).toEqual(['3475_45', '250062_3']);
+    expect(run('3 lata', 'Zalecany wiek').map((p) => p.valuesIds?.[0])).toEqual(['3475_45', '250062_3']);
+  });
+
+  it('18 miesięcy tylko w „Wiek dziecka”, bo w latach nie ma dokładnej wartości; bez jednostki nic', () => {
+    expect(run('18').map((p) => p.valuesIds?.[0])).toEqual(['3475_35']);
+    expect(run('5', 'Wiek')).toEqual([]);
+  });
+});
+
 describe('autoMatchParameters & enforceFixedParameters', () => {
   const stan: AllegroParameter = {
     id: '11323', name: 'Stan', type: 'dictionary', required: true, unit: null,

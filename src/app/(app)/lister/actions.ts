@@ -115,6 +115,8 @@ export async function saveDraft(raw: SaveDraftInput): Promise<SaveResult> {
       purchase_gross: i.purchaseGross ?? null, purchase_currency: i.purchaseGross != null ? 'PLN' : null,
       purchase_read_at: i.purchaseReadAt ?? null, stock: i.stock, calculation,
       status: i.submit ? 'PENDING_APPROVAL' : 'DRAFT',
+      // Zapis z kreatora zastępuje stary błąd (np. o poprzednim EAN); nowy pojawi się przy kolejnej próbie utworzenia oferty.
+      last_error: null,
     };
 
     let saved;

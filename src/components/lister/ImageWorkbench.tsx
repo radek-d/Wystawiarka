@@ -76,6 +76,7 @@ export function ImageWorkbench({ draftId, ensureDraft, gallery, editable }: {
     }
   }
 
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
   const used = new Set(state.images.map((i) => i.source_url).filter(Boolean));
   const order = (ids: string[]) => run('order', (id) => api(`/api/drafts/${id}/images`, { method: 'PATCH', json: { order: ids } }));
   const move = (from: number, to: number) => {
@@ -95,9 +96,17 @@ export function ImageWorkbench({ draftId, ensureDraft, gallery, editable }: {
       {state.images.length === 0 && <Missing>co najmniej jedno zdjęcie dodane ręcznie</Missing>}
       <ol className="space-y-2">
         {state.images.map((img, n) => (
-          <li key={img.id} className="flex items-center gap-2 rounded-lg border p-1.5">
+          <li
+            key={img.id}
+            className={`flex items-center gap-2 rounded-lg border p-1.5 ${editable ? 'cursor-grab' : ''} ${dragFrom != null && dragFrom !== n ? 'border-dashed' : ''}`}
+            draggable={editable && !busy}
+            onDragStart={() => setDragFrom(n)}
+            onDragEnd={() => setDragFrom(null)}
+            onDragOver={(e) => { if (dragFrom != null) e.preventDefault(); }}
+            onDrop={(e) => { e.preventDefault(); if (dragFrom != null && dragFrom !== n) void move(dragFrom, n); setDragFrom(null); }}
+          >
             {/* eslint-disable-next-line @next/next/no-img-element -- podpisany, krótkotrwały adres z prywatnego magazynu */}
-            {img.url ? <img src={img.url} alt={`Zdjęcie ${n + 1}`} className="size-16 rounded object-contain bg-muted" /> : <div className="size-16 rounded bg-muted" />}
+            {img.url ? <img src={img.url} alt={`Zdjęcie ${n + 1}`} draggable={false} className="size-16 rounded object-contain bg-muted" /> : <div className="size-16 rounded bg-muted" />}
             <div className="min-w-0 flex-1 text-xs">
               <p className="font-medium">{n === 0 ? 'Zdjęcie główne' : `Zdjęcie ${n + 1}`}</p>
               <p className="text-muted-foreground">{img.source === 'upload' ? 'Z dysku' : 'Z Amazon'}{img.originalUrl && ' · edytowane'}{n < 4 && ` · opis, wiersz ${n + 1}`}</p>

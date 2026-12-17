@@ -228,6 +228,34 @@ export function enforceFixedParameters(defs: AllegroParameter[], values: ParamVa
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** Wiek w miesiącach z tekstu: „60.0” przy nazwie z „(MIESIĄCE)”, „36 miesięcy”, „3 lata”, „od 5 lat”. Inaczej null. */
+function ageInMonths(text: string, monthsByDefault: boolean): number | null {
+  const m = text.match(/(\d+(?:[.,]\d+)?)\s*(m\b|mies|miesi|lat|lata|rok|year|month)?/i);
+  if (!m) return null;
+  const n = Number(m[1].replace(',', '.'));
+  const unit = (m[2] ?? '').toLowerCase();
+  const months = /^(m|mies|miesi|month)/.test(unit) ? n : /^(lat|rok|year)/.test(unit) ? n * 12 : monthsByDefault ? n : null;
+  return months != null && Number.isInteger(months) ? months : null;
+}
+
+/**
+ * Wiek dziecka z karty Amazon (np. „Minimalny wiek określony przez producenta (MIESIĄCE)”: „60.0”) w słowniku Allegro:
+ * „Wiek dziecka” = „5 lat +” / „6 m +”, „Minimalny wiek dziecka” = „5” (lata). Tylko dokładna zgodność liczby miesięcy.
+ */
+function ageMatch(def: AllegroParameter, specs: { name: string; value: string }[]): string | null {
+  if (def.type !== 'dictionary' || !/wiek/i.test(def.name) || !def.dictionary?.length) return null;
+  const spec = specs.find((s) => /wiek|age/i.test(s.name) && !/maks|max/i.test(s.name));
+  const months = spec ? ageInMonths(spec.value, /miesi|month/i.test(spec.name)) : null;
+  if (months == null) return null;
+  const yearsOnly = def.dictionary.every((d) => /^\d+$/.test(d.value.trim()));
+  return def.dictionary.find((d) => {
+    const v = d.value.trim();
+    if (yearsOnly) return Number(v) * 12 === months;
+    const dm = /^0\s*\+$/.test(v) ? 0 : ageInMonths(v, false);
+    return dm === months;
+  })?.id ?? null;
+}
+
 /**
  * Automatycznie uzupełnia parametry:
  * - Stan -> ZAWSZE „Nowy”
@@ -263,6 +291,9 @@ export function autoMatchParameters(
     if (filled.has(def.id)) continue;
     // Stan i Marka są zarządzane wyłącznie przez enforceFixedParameters — nigdy ze specs/brand.
     if (isConditionParam(def) || isBrandParam(def)) continue;
+
+    const age = ageMatch(def, facts.specs ?? []);
+    if (age && addIfValid(def, { valueId: age })) continue;
 
     const name = def.name.trim();
     const specVal = specsByName.get(normText(name));

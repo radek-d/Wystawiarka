@@ -131,7 +131,7 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
     const read = x.price_read_at ? ` (odczyt ${new Date(x.price_read_at).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })})` : '';
     if (x.error && x.checked_at && (!x.price_read_at || Date.parse(x.checked_at) > Date.parse(x.price_read_at))) {
       alerts.push({ ...base, id: `noprice:${x.offer_id}`, type: 'amazon_unavailable', version: `${x.price_read_at}|${x.error}`, at: x.checked_at, relink: x.offer_id,
-        message: `${x.error}.${x.price != null ? ` Ostatnia znana cena ${formatPLN(Number(x.price))}${read}.` : ''}` });
+        message: `${x.error.replace(/\.+$/, '')}.${x.price != null ? ` Ostatnia znana cena ${formatPLN(Number(x.price))}${read}.` : ''}` });
     }
     const better = manualIds.has(x.offer_id) ? undefined : suggested(x);
     const settled = x.margin_pct != null && costChangeSettled(low(Number(x.sale_gross), Number(x.margin_pct), Number(x.profit_net)), Number(x.sale_gross), better);

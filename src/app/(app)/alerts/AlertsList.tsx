@@ -11,9 +11,38 @@ import { ConfirmDialog, Pill } from '@/components/common';
 import { KeepPriceButton, PriceButton, RejectButton } from '@/components/PriceChange';
 import { ResumeButton } from '@/components/ResumeOffer';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { ALERTS_CHANGED } from '@/components/useUnreadAlerts';
 import { cn } from '@/lib/utils';
+import { editOffer } from '../offers/actions';
 import { approveHandling, markAlerts } from './actions';
+
+/** Nowy link Amazon do tego samego produktu. Zmienia się tylko w Wystawiarce; cenę z nowej karty odczyta najbliższe odświeżenie. */
+function RelinkButton({ alert, offerRowId }: { alert: Alert; offerRowId: string }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [url, setUrl] = useState('');
+  return (
+    <>
+      <Button size="sm" variant={alert.type === 'amazon_link' ? 'default' : 'outline'} onClick={() => { setUrl(''); setOpen(true); }}>Podaj nowy link</Button>
+      <ConfirmDialog open={open} onOpenChange={setOpen} title="Nowy link Amazon" description={`${alert.title} · AL ${alert.offerId}`} confirmLabel="Zapisz link"
+        onConfirm={async () => {
+          if (!url.trim()) return 'Wklej link do karty produktu na amazon.pl.';
+          const r = await editOffer(offerRowId, { amazonUrl: url });
+          if (!r.ok) return r.error ?? 'Nie udało się zapisać linku';
+          toast.success('Zapisano nowy link. Cenę i dostawę z tej karty Wystawiarka odczyta przy najbliższym odświeżeniu.');
+          window.dispatchEvent(new Event(ALERTS_CHANGED));
+          router.refresh();
+          return null;
+        }}>
+        <Label htmlFor={`relink-${offerRowId}`}>Link do tego samego produktu na amazon.pl</Label>
+        <Input id={`relink-${offerRowId}`} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://www.amazon.pl/dp/…" autoFocus />
+        <p className="text-muted-foreground">Sprawdź, że to ten sam model, wariant i liczba sztuk. Oferta w Allegro się nie zmieni. Po odczycie nowej karty dostaniesz propozycję ceny do zatwierdzenia.</p>
+      </ConfirmDialog>
+    </>
+  );
+}
 
 /** Zatwierdzenie czasu wysyłki jednej oferty: pokazuje ofertę i zmianę, dopiero potem wysyła do Allegro. */
 function HandlingButton({ alert, handling }: { alert: Alert; handling: NonNullable<Alert['handling']> }) {
@@ -100,6 +129,7 @@ export function AlertsList({ rows, accountId, web }: { rows: Alert[]; accountId:
               <div className="flex flex-wrap items-center gap-2">
                 {a.price?.keep != null && <KeepPriceButton offerId={a.price.offerRowId} price={a.price.keep} />}
                 {a.resume && <ResumeButton offerId={a.resume} />}
+                {a.relink && <RelinkButton alert={a} offerRowId={a.relink} />}
                 {a.handling && <HandlingButton alert={a} handling={a.handling} />}
                 {a.price && <PriceButton offerId={a.price.offerRowId} initialPrice={a.price.suggested} label={a.price.suggested != null ? `Zmień na ${formatPLN(a.price.suggested)}` : 'Sprawdź i zmień cenę'} />}
                 {a.price?.proposal?.status === 'open' && <RejectButton proposalId={a.price.proposal.id} title={a.title} />}

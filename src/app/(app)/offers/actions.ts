@@ -197,7 +197,8 @@ export async function editOffer(id: string, raw: z.input<typeof EditInput>): Pro
       const { error } = await admin.from('offers').update({ amazon_url: amazonUrl, updated_at: new Date().toISOString() }).eq('id', row.id);
       if (error) return { ok: false, error: 'Nie udało się zapisać linku Amazon' };
       // Koszt z poprzedniej karty nie może być podstawą ceny: do nowego odczytu traktujemy go jako nieaktualny.
-      await admin.from('offer_amazon').update({ price_read_at: null }).eq('offer_id', row.id);
+      // Błąd starej karty znika, a brak daty sprawdzenia stawia ofertę na początku kolejki odczytów.
+      await admin.from('offer_amazon').update({ price_read_at: null, error: null, checked_at: null }).eq('offer_id', row.id);
       done.push(amazonUrl ? 'link Amazon' : 'usunięto link Amazon');
     }
 

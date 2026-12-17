@@ -104,16 +104,21 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
       continue;
     }
     if (x.error === UNAVAILABLE) {
-      // Cena 4999,99 zł lub wyższa już chroni przed sprzedażą, więc nie ma czego zatwierdzać.
-      if (sale != null && sale < UNAVAILABLE_PRICE) {
-        alerts.push({ ...base, id: `out:${x.offer_id}`, type: 'out_of_stock', version: `${x.price_read_at}`, at: x.checked_at ?? since,
+      // Cena 4999,99 zł lub wyższa już chroni przed sprzedażą: zostaje tylko prośba o nowy link do tego samego produktu.
+      if (sale != null && sale >= UNAVAILABLE_PRICE) {
+        alerts.push({ ...base, id: `relink:${x.offer_id}`, type: 'amazon_link', version: `${x.price_read_at}`, at: x.checked_at ?? since, relink: x.offer_id,
+          message: `Amazon nie ma tego produktu pod obecnym linkiem, a oferta stoi na ${formatPLN(sale)}, żeby nikt jej nie kupił. Jeśli ten sam produkt jest pod innym linkiem amazon.pl, podaj go: Wystawiarka odczyta cenę i zaproponuje nową.` });
+      } else if (sale != null) {
+        alerts.push({ ...base, id: `out:${x.offer_id}`, type: 'out_of_stock', version: `${x.price_read_at}`, at: x.checked_at ?? since, relink: x.offer_id,
           price: x.price != null ? { ...action(x.offer_id), proposal: null, suggested: UNAVAILABLE_PRICE } : undefined,
           message: `Amazon nie ma teraz tego produktu, a w Allegro nadal można go kupić za ${formatPLN(sale)}. Podnieś cenę do ${formatPLN(UNAVAILABLE_PRICE)}, żeby nikt go nie zamówił.`
-            + (x.price != null ? '' : ' Kosztu zakupu nigdy nie odczytano, więc cenę zmień w Ofertach przyciskiem „Edytuj”.') });
+            + (x.price != null ? '' : ' Kosztu zakupu nigdy nie odczytano, więc cenę zmień w Ofertach przyciskiem „Edytuj”.')
+            + ' Możesz też podać nowy link Amazon do tego samego produktu.' });
       }
       continue;
     }
-    if (!x.error && sale === UNAVAILABLE_PRICE && !manualIds.has(x.offer_id)) {
+    // Bez odczytu (np. zaraz po zmianie linku) nie wiadomo jeszcze, czy produkt wrócił.
+    if (!x.error && x.price_read_at && sale === UNAVAILABLE_PRICE && !manualIds.has(x.offer_id)) {
       const last = latest.get(x.offer_id);
       const before = last?.status === 'confirmed' && Number(last.final_price) === UNAVAILABLE_PRICE ? Number(last.current_price) : null;
       const back = priceAfterReturn(before, x.suggested_price != null ? Number(x.suggested_price) : null);
@@ -125,7 +130,7 @@ export async function loadAlerts(accountId: string): Promise<Alert[]> {
     if (wanted && o.handling_time && wanted !== o.handling_time) alerts.push(pendingHandling(base, x.offer_id, o.handling_time, wanted, x.delivery_date!, x.price_read_at!));
     const read = x.price_read_at ? ` (odczyt ${new Date(x.price_read_at).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })})` : '';
     if (x.error && x.checked_at && (!x.price_read_at || Date.parse(x.checked_at) > Date.parse(x.price_read_at))) {
-      alerts.push({ ...base, id: `noprice:${x.offer_id}`, type: 'amazon_unavailable', version: `${x.price_read_at}|${x.error}`, at: x.checked_at,
+      alerts.push({ ...base, id: `noprice:${x.offer_id}`, type: 'amazon_unavailable', version: `${x.price_read_at}|${x.error}`, at: x.checked_at, relink: x.offer_id,
         message: `${x.error}.${x.price != null ? ` Ostatnia znana cena ${formatPLN(Number(x.price))}${read}.` : ''}` });
     }
     const better = manualIds.has(x.offer_id) ? undefined : suggested(x);

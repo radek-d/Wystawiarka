@@ -1,4 +1,4 @@
-// Zamówienia w Allegro: obok nazwy oferty pokazuje link Amazon zapisany w Wystawiarce, a przy ofercie bez linku pozwala go dopisać.
+// Zamówienia w Allegro: obok nazwy oferty pokazuje link do produktu (Amazon albo inny sklep) zapisany w Wystawiarce, a przy ofercie bez linku pozwala go dopisać.
 // Do Wystawiarki trafiają tylko numery ofert (i dopisany link), bez danych zamówienia i kupującego. Strony Allegro nie zmienia poza dodaniem przycisków.
 
 /**
@@ -48,12 +48,13 @@ else {
     return facts('Allegro', status, s.handling && `wysyłka ${s.handling}`)
   }
 
-  /** Produkt na Amazonie z ostatniego odczytu Wystawiarki: dostępność, termin dostawy i kiedy to odczytano. */
+  /** Produkt w sklepie (Amazon albo inny) z ostatniego odczytu Wystawiarki: dostępność, termin dostawy i kiedy to odczytano. */
   function amazonState(id) {
     const s = info.get(id)?.amazon
-    if (!s) return facts('Amazon', ['jeszcze nie odczytano', 'inherit'])
+    const shop = amazonLinks.shopName(links.get(id))
+    if (!s) return facts(shop, ['jeszcze nie odczytano', 'inherit'])
     const status = { ok: ['dostępny', '#3fb950'], unavailable: ['niedostępny', '#f85149'], error: ['nie udało się odczytać', '#d29922'] }[s.status] ?? ['—', 'inherit']
-    return facts('Amazon', status, s.delivery && `dostawa ${day(s.delivery)}`, s.readAt && `odczyt ${time(s.readAt)}`)
+    return facts(shop, status, s.delivery && `dostawa ${day(s.delivery)}`, s.readAt && `odczyt ${time(s.readAt)}`)
   }
 
   const zl = n => n.toFixed(2).replace('.', ',') + ' zł'
@@ -88,25 +89,26 @@ else {
     return line
   }
 
-  /** Odczyt amazon.pl dla tej oferty teraz. */
+  /** Odczyt ceny ze sklepu (amazon.pl albo inny) dla tej oferty teraz. */
   function refreshButton(id, url) {
     const row = info.get(id)?.row
     if (!row) return ''
+    const shop = amazonLinks.strictPage(url) ? 'amazon.pl' : amazonLinks.shopName(url)
     const b = document.createElement('button')
     b.type = 'button'
     b.textContent = 'Odśwież cenę'
-    b.title = 'Czyta teraz cenę i dostawę z amazon.pl i przelicza marżę w Wystawiarce. W Allegro nic się nie zmienia.'
+    b.title = `Czyta teraz cenę i dostawę z ${shop} i przelicza marżę w Wystawiarce. W Allegro nic się nie zmienia.`
     b.style.cssText = buttonStyle + '#d5d9d9'
     b.addEventListener('click', async event => {
       event.preventDefault()
       event.stopPropagation()
       b.disabled = true
-      b.textContent = 'Czytam amazon.pl…'
+      b.textContent = `Czytam ${shop}…`
       const answer = await ask({ type: 'wystawiarka-refresh-price', row, url })
       b.disabled = false
       if (!answer) { b.textContent = 'Odśwież stronę (F5)'; return }
-      if (answer.error || !answer.ok) { b.textContent = 'Nie odczytano'; b.title = answer.error ?? 'Brak ceny na amazon.pl'; return }
-      b.textContent = answer.price != null ? `Amazon: ${zl(answer.price)} ✓` : 'Brak ceny na amazon.pl'
+      if (answer.error || !answer.ok) { b.textContent = 'Nie odczytano'; b.title = answer.error ?? `Brak ceny na ${shop}`; return }
+      b.textContent = answer.price != null ? `${amazonLinks.shopName(url)}: ${zl(answer.price)} ✓` : `Brak ceny na ${shop}`
       // Nowy odczyt, marża i alerty: pobieramy stan tej oferty na nowo.
       info.delete(id)
       links.delete(id)
@@ -137,33 +139,35 @@ else {
     a.target = '_blank'
     a.rel = 'noreferrer'
     a.href = url ?? 'https://wystawiarka.vercel.app/login'
-    a.textContent = url ? 'Amazon ↗' : 'Link Amazon: zaloguj się do Wystawiarki'
+    a.textContent = url ? `${amazonLinks.shopName(url)} ↗` : 'Link do produktu: zaloguj się do Wystawiarki'
     a.style.cssText = style + '#ffd814'
     if (url === null && !loggedOut) {
       const add = document.createElement('button')
       add.type = 'button'
-      add.textContent = '+ Link Amazon'
-      add.title = 'Dopisuje link Amazon do tej oferty w Wystawiarce. W Allegro nic się nie zmienia.'
+      add.textContent = '+ Link do produktu'
+      add.title = 'Dopisuje link do produktu (Amazon, Empik, Media Expert, Allegro lub inny sklep) do tej oferty w Wystawiarce. W Allegro nic się nie zmienia.'
       add.style.cssText = style + '#d5d9d9'
       add.addEventListener('click', async event => {
         event.preventDefault()
         event.stopPropagation()
-        const raw = prompt(`Link Amazon dla oferty ${id}:`)
+        const raw = prompt(`Link do produktu dla oferty ${id} (Amazon, Empik, Media Expert, Allegro lub inny sklep):`)
         if (!raw?.trim()) return
-        if (!amazonLinks.strictPage(raw)) { alert('To nie jest link do karty produktu Amazon (z /dp/ i ASIN).'); return }
+        if (!amazonLinks.sourcePage(raw)) { alert('To nie jest link do strony produktu: wklej link https (Amazon z /dp/ i ASIN albo strona produktu w innym sklepie).'); return }
         add.disabled = true
         add.textContent = 'Zapisuję…'
         const answer = await ask({ type: 'wystawiarka-save-link', id, url: raw.trim() })
-        if (answer?.ok) { links.set(id, amazonLinks.strictPage(answer.url)); schedule(); return }
+        if (answer?.ok) { links.set(id, amazonLinks.sourcePage(answer.url)); schedule(); return }
         add.disabled = false
-        add.textContent = '+ Link Amazon'
+        add.textContent = '+ Link do produktu'
         alert(answer?.error ?? 'Nie zapisano. Odśwież stronę (F5): wtyczka mogła zostać przeładowana.')
       })
       box.append(add, allegroState(id), alertsLine(id))
       return box
     }
     box.append(a)
-    if (url) {
+    // „Do koszyka” działa tylko na Amazonie; przy innych sklepach zostaje link, odczyt ceny i stan.
+    if (url && !amazonLinks.strictPage(url)) box.append(refreshButton(id, url), allegroState(id), amazonState(id), alertsLine(id))
+    else if (url) {
       const cart = document.createElement('button')
       cart.type = 'button'
       cart.textContent = qty > 1 ? `Do koszyka (${qty} szt.)` : 'Do koszyka'
@@ -201,7 +205,7 @@ else {
       // Bez odpowiedzi nic nie zapamiętujemy: następna próba po zmianie na stronie albo powrocie do karty.
       if (answer?.links) {
         for (const id of missing) {
-          links.set(id, id in answer.links ? amazonLinks.strictPage(answer.links[id]) : false)
+          links.set(id, id in answer.links ? amazonLinks.sourcePage(answer.links[id]) : false)
           if (answer.info?.[id]) info.set(id, answer.info[id])
         }
         schedule()

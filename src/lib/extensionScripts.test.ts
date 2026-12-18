@@ -123,6 +123,18 @@ describe('extension/amazon-links.js', () => {
       'https://www.amazon.pl/dp/B0ABCDEFGH',
     );
   });
+
+  it('sourcePage przyjmuje Amazon i strony produktów innych sklepów (link przy zamówieniu Allegro)', () => {
+    const amazonLinks = require(path.join(extDir, 'amazon-links.js'));
+    expect(amazonLinks.sourcePage('https://www.amazon.pl/Lalka/dp/B0ABCDEFGH?th=1')).toBe('https://www.amazon.pl/dp/B0ABCDEFGH');
+    expect(amazonLinks.sourcePage(' https://www.empik.com/lalka,p123,zabawki-p#opinie ')).toBe('https://www.empik.com/lalka,p123,zabawki-p');
+    expect(amazonLinks.shopName('https://www.mediaexpert.pl/agd/odkurzacz')).toBe('mediaexpert.pl');
+    expect(amazonLinks.shopName('https://www.amazon.pl/dp/B0ABCDEFGH')).toBe('Amazon');
+    // Amazon bez /dp/, strona główna, http, port i adresy bez domeny nie przechodzą.
+    for (const bad of ['https://www.amazon.pl/s?k=lalka', 'https://www.empik.com/', 'http://www.empik.com/lalka', 'https://empik.com:8443/x', 'https://127.0.0.1/x', 'https://wystawiarka.vercel.app/offers', 'lalka']) {
+      expect(amazonLinks.sourcePage(bad)).toBeNull();
+    }
+  });
 });
 
 describe('extension/gallery.js', () => {

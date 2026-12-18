@@ -34,7 +34,7 @@ const PANEL = 'https://wystawiarka.vercel.app'
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id || !/^https:\/\/(?:salescenter\.allegro\.com|allegro\.pl)\//.test(sender.url || '')) return
   if (message.type === 'wystawiarka-refresh-price') {
-    if (!/^[0-9a-f-]{36}$/.test(message.row) || !amazonLinks.strictPage(message.url)) return
+    if (!/^[0-9a-f-]{36}$/.test(message.row) || !amazonLinks.sourcePage(message.url)) return
     refreshPrice(message.row, message.url).then(reply, () => reply({ error: 'Brak połączenia z Wystawiarką' }))
     return true
   }
@@ -57,7 +57,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message.type !== 'wystawiarka-save-link' || sender.id !== chrome.runtime.id ||
       !/^https:\/\/(?:salescenter\.allegro\.com|allegro\.pl)\//.test(sender.url || '') ||
-      !/^\d{8,14}$/.test(message.id) || !amazonLinks.strictPage(message.url)) return
+      !/^\d{8,14}$/.test(message.id) || !amazonLinks.sourcePage(message.url)) return
   saveLink(message.id, message.url).then(reply, () => reply({ error: 'Brak połączenia z Wystawiarką' }))
   return true
 })
@@ -78,7 +78,7 @@ async function refreshPrice(row, url) {
   return response.ok && answer ? answer : { error: answer?.error ?? 'Wystawiarka nie zapisała odczytu' }
 }
 
-/** Dopisuje link Amazon do oferty w Wystawiarce (nic nie zmienia w Allegro). */
+/** Dopisuje link do produktu (Amazon albo inny sklep) do oferty w Wystawiarce (nic nie zmienia w Allegro). */
 async function saveLink(id, url) {
   const response = await fetch(PANEL + '/api/extension/amazon-links', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, url }), signal: AbortSignal.timeout(20000) })
   if (response.status === 401) return { error: 'Zaloguj się do Wystawiarki w tej przeglądarce' }
@@ -160,16 +160,8 @@ async function importProduct(raw) {
 // ---------- Inne sklepy (Empik, Media Expert, Allegro, dowolny sklep) ----------
 // Tylko cena, dostępność i termin dostawy: koszt zakupu i czas wysyłki oferty, tak jak z amazon.pl.
 
-function shopUrl(raw) {
-  try {
-    const u = new URL(String(raw).trim())
-    if (u.protocol !== 'https:' || u.port || u.username || u.password || !/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(u.hostname) || /(?:^|\.)amazon\./i.test(u.hostname)) return null
-    return u.href
-  } catch { return null }
-}
-
 async function readShop(raw) {
-  const url = shopUrl(raw)
+  const url = amazonLinks.shopPage(raw)
   if (!url) throw Error('Wklej prawidłowy link HTTPS do strony produktu w sklepie (Amazon z /dp/ASIN).')
   clearTimeout(readerTimer)
   const tab = await chrome.tabs.create({ url, windowId: await backgroundWindow('readerWindow', false), active: false })

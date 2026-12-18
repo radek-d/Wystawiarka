@@ -36,7 +36,22 @@ const amazonLinks = (() => {
     url.hash = ''
     return url.href
   }
-  return { page, strictPage, product, photo }
+  /** Strona produktu w innym sklepie (Empik, Media Expert, Allegro, dowolny sklep): https, nazwa domeny, bez Amazona i strony głównej. */
+  function shopPage(raw) {
+    const url = httpsUrl(typeof raw === 'string' ? raw.trim() : raw)
+    if (!url || !/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(url.hostname) || /(?:^|\.)amazon\.[a-z.]+$/i.test(url.hostname) ||
+      /\.vercel\.app$/i.test(url.hostname) || url.pathname === '/') return null
+    url.hash = ''
+    return url.href
+  }
+
+  /** Link źródła zakupu: karta Amazon (/dp/ASIN) albo strona produktu w innym sklepie. */
+  const sourcePage = raw => strictPage(raw) ?? shopPage(raw)
+
+  /** „Amazon”, „empik.com”, „mediaexpert.pl”… do etykiet przy zamówieniu. */
+  const shopName = raw => strictPage(raw) ? 'Amazon' : (shopPage(raw) ? new URL(shopPage(raw)).hostname.replace(/^www\./, '') : 'sklep')
+
+  return { page, strictPage, product, photo, shopPage, sourcePage, shopName }
 })()
 
 if (typeof module !== 'undefined') module.exports = amazonLinks

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { ALERT_TYPES, needsAction } from '@/lib/alerts';
 import { loadAlerts } from '@/lib/alertsServer';
 import { handlingLabel } from '@/lib/amazonDelivery';
-import { normalizeAmazonUrl } from '@/lib/amazonSource';
+import { normalizeSourceUrl } from '@/lib/shopSource';
 import { amazonReadState } from '@/lib/priceRules';
 import { errorResponse, HttpError, requireSession, supabaseAdmin, supabaseServer } from '@/lib/supabase';
 
@@ -40,18 +40,18 @@ export async function GET(req: Request) {
 
 const Save = z.object({ id: z.string().regex(/^\d{8,14}$/), url: z.string().max(2000) });
 
-/** Dopisanie linku Amazon do oferty bez linku (tylko w Wystawiarce, nic nie idzie do Allegro). Istniejący link zmienia się w rejestrze ofert. */
+/** Dopisanie linku do produktu (Amazon albo inny sklep, D32) do oferty bez linku (tylko w Wystawiarce, nic nie idzie do Allegro). Istniejący link zmienia się w rejestrze ofert. */
 export async function POST(req: Request) {
   try {
     await requireSession();
     const body = Save.safeParse(await req.json().catch(() => null));
     if (!body.success) throw new HttpError(400, 'Nieprawidłowe dane');
-    const link = normalizeAmazonUrl(body.data.url);
-    if (!link) throw new HttpError(400, 'Nieprawidłowy link Amazon — wklej link do karty produktu (z /dp/ i ASIN).');
+    const link = normalizeSourceUrl(body.data.url);
+    if (!link) throw new HttpError(400, 'Nieprawidłowy link — wklej link https do strony produktu (Amazon z /dp/ i ASIN, Empik, Media Expert, Allegro lub inny sklep).');
     // Odczyt przez RLS: tylko oferty kont tej osoby.
     const { data: row } = await (await supabaseServer()).from('offers').select('id, amazon_url').eq('allegro_offer_id', body.data.id).maybeSingle();
     if (!row) throw new HttpError(404, 'Tej oferty nie ma w Wystawiarce albo nie masz dostępu do jej konta.');
-    if (row.amazon_url) throw new HttpError(409, 'Oferta ma już link Amazon. Zmienisz go w rejestrze ofert.');
+    if (row.amazon_url) throw new HttpError(409, 'Oferta ma już link do produktu. Zmienisz go w rejestrze ofert.');
     const { data: saved, error } = await supabaseAdmin().from('offers').update({ amazon_url: link.url, updated_at: new Date().toISOString() }).eq('id', row.id).is('amazon_url', null).select('id');
     if (error) throw new Error(`offers: ${error.message}`);
     if (!saved?.length) throw new HttpError(409, 'Ktoś właśnie dopisał link do tej oferty. Odśwież stronę.');

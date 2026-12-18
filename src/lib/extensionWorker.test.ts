@@ -100,7 +100,7 @@ it('podaje linki Amazon tylko stronom Allegro i tylko dla numerów ofert', async
   expect(w.fetch).toHaveBeenCalledTimes(2);
 });
 
-it('zapisuje link Amazon tylko ze stron Allegro i tylko poprawny link do produktu', async () => {
+it('zapisuje link do produktu tylko ze stron Allegro i tylko poprawny link', async () => {
   const w = loadWorker();
   const save = async (id: unknown, url: unknown, from = 'https://salescenter.allegro.com/orders') => {
     let answer: unknown = 'brak odpowiedzi';
@@ -116,7 +116,7 @@ it('zapisuje link Amazon tylko ze stron Allegro i tylko poprawny link do produkt
   expect(await save('18044190725', URL_OK)).toEqual({ error: 'Oferta ma już link Amazon.' });
   w.fetch.mockResolvedValueOnce({ ok: false, status: 401 });
   expect(await save('18044190725', URL_OK)).toEqual({ error: 'Zaloguj się do Wystawiarki w tej przeglądarce' });
-  expect(await save('18044190725', 'https://example.com/dp/B0ABCDEFGH')).toBe('brak odpowiedzi');
+  expect(await save('18044190725', 'https://www.amazon.pl/s?k=lalka')).toBe('brak odpowiedzi');
   expect(await save('18044190725', URL_OK, 'https://example.com/')).toBe('brak odpowiedzi');
   expect(await save('1&x', URL_OK)).toBe('brak odpowiedzi');
   expect(w.fetch).toHaveBeenCalledTimes(3);
@@ -138,7 +138,7 @@ it('„Odśwież cenę” z zamówień czyta kartę i wysyła do Wystawiarki tyl
   expect(url).toBe('https://wystawiarka.vercel.app/api/amazon/refresh');
   expect(JSON.parse(init.body)).toEqual({ offerId: ROW, product: { title: 'Lampka', priceText: '59,99 zł', deliveryText: 'sobota, 19 grudnia', availabilityText: 'Na stanie' } });
   expect(await refresh('zly', URL_OK)).toBe('brak odpowiedzi');
-  expect(await refresh(ROW, 'https://example.com/dp/B0ABCDEFGH')).toBe('brak odpowiedzi');
+  expect(await refresh(ROW, 'https://www.amazon.pl/s?k=lalka')).toBe('brak odpowiedzi');
   expect(await refresh(ROW, URL_OK, 'https://example.com/')).toBe('brak odpowiedzi');
   expect(w.fetch).toHaveBeenCalledTimes(1);
 });
